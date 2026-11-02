@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -31,11 +32,12 @@ public static partial class HtmlSafety
 
     /// <summary>
     /// Turns any bare http(s) URL left in plain text into a real clickable
-    /// link. Does not depend on Gemini choosing to wrap a URL in an anchor
-    /// itself, which was never guaranteed: the prompt only said anchors are an
-    /// allowed tag. Opens in a new tab since the target is always another site.
-    /// Skips text already inside an anchor so an existing link's visible URL is
-    /// never double-wrapped.
+    /// link reading "לחצו כאן" rather than the raw URL - a long URL printed as
+    /// the visible text wraps mid-address and reads badly in an RTL article.
+    /// Does not depend on Gemini choosing to wrap a URL in an anchor itself,
+    /// which was never guaranteed: the prompt only said anchors are an allowed
+    /// tag. Opens in a new tab since the target is always another site. Skips
+    /// text already inside an anchor so an existing link is never double-wrapped.
     /// </summary>
     public static string AutoLinkUrls(string html)
     {
@@ -79,7 +81,9 @@ public static partial class HtmlSafety
     {
         string url = match.Value.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '"', '\'');
         string trailing = match.Value[url.Length..];
-        return $"<a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">{url}</a>{trailing}";
+        // HtmlEncode escapes a literal '&' (common in query strings) to '&amp;', which a raw href would not.
+        string href = WebUtility.HtmlEncode(url);
+        return $"<a href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">לחצו כאן</a>{trailing}";
     }
 
     [GeneratedRegex(@"https?://[^\s<>""']+")]
