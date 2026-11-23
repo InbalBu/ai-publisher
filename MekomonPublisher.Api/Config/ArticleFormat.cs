@@ -7,7 +7,7 @@ namespace MekomonPublisher.Api.Config;
 /// </summary>
 public static class ArticleFormat
 {
-    /// <summary>The site's 15 top-level categories: id -> Hebrew name.</summary>
+    /// <summary>The site's 17 top-level categories: id -> Hebrew name.</summary>
     public static readonly IReadOnlyDictionary<int, string> Categories = new Dictionary<int, string>
     {
         [27] = "חדשות",
@@ -25,6 +25,8 @@ public static class ArticleFormat
         [5221] = "חינוך",
         [3896] = "טיפ שווה זהב",
         [4065] = "שפת המוזיקה",
+        [8874] = "תחבורה",
+        [8876] = "פלילים",
     };
 
     /// <summary>Tag IDs attached to every article: branding boilerplate.</summary>
@@ -44,4 +46,22 @@ public static class ArticleFormat
     public const int BodyImageMaxHeight = 900;
     public const int BodyImageMaxBytes = 500_000;
     public const int JpegQuality = 82;
+
+    /// <summary>
+    /// Videos are uploaded as-is, with no re-encoding, so the cap has to be
+    /// generous enough for a real phone clip while still fitting comfortably
+    /// under the request size limit (see Program.cs Kestrel/FormOptions setup).
+    /// </summary>
+    public const int VideoMaxBytes = 50_000_000;
+
+    public const int MaxVideos = 3;
+
+    /// <summary>File extension -> the content type WordPress's media endpoint expects.</summary>
+    public static readonly IReadOnlyDictionary<string, string> VideoContentTypesByExtension =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".mp4"] = "video/mp4",
+            [".mov"] = "video/quicktime",
+            [".webm"] = "video/webm",
+        };
 }

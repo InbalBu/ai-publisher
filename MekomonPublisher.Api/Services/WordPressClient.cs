@@ -12,10 +12,13 @@ namespace MekomonPublisher.Api.Services;
 /// </summary>
 public sealed class WordPressClient(HttpClient http)
 {
-    public async Task<WpMedia> UploadMediaAsync(byte[] bytes, string fileName, CancellationToken ct)
+    public Task<WpMedia> UploadMediaAsync(byte[] bytes, string fileName, CancellationToken ct) =>
+        UploadMediaAsync(bytes, fileName, "image/jpeg", ct);
+
+    public async Task<WpMedia> UploadMediaAsync(byte[] bytes, string fileName, string contentType, CancellationToken ct)
     {
         using var content = new ByteArrayContent(bytes);
-        content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+        content.Headers.ContentType = new MediaTypeHeaderValue(contentType);
         content.Headers.ContentDisposition = new ContentDispositionHeaderValue("attachment") { FileName = fileName };
 
         HttpResponseMessage response = await http.PostAsync("wp-json/wp/v2/media", content, ct);

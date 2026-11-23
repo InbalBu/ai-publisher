@@ -28,11 +28,17 @@ public static class GutenbergBuilder
 {
     public sealed record ImageInfo(int MediaId, string Url, int Width, int Height, string AltText, string? Caption);
 
+    public sealed record VideoInfo(int MediaId, string Url, string? Caption);
+
     private abstract record SequenceItem;
     private sealed record TextItem(string Html) : SequenceItem;
     private sealed record ImageItem(ImageInfo Image) : SequenceItem;
 
-    public static string Build(GeneratedArticle article, IReadOnlyList<ImageInfo> images)
+    /// <summary>
+    /// Videos get no AI placement, unlike images: they are appended after the
+    /// body, in upload order, right before the trailing blank spacer paragraphs.
+    /// </summary>
+    public static string Build(GeneratedArticle article, IReadOnlyList<ImageInfo> images, IReadOnlyList<VideoInfo>? videos = null)
     {
         List<SequenceItem> items = [new TextItem(ParagraphBlock(""))];
 
@@ -63,6 +69,11 @@ public static class GutenbergBuilder
         if (imagesBySlot.TryGetValue(article.Blocks.Count, out List<int>? atEnd))
         {
             items.AddRange(atEnd.Select(imageIndex => new ImageItem(images[imageIndex])));
+        }
+
+        foreach (VideoInfo video in videos ?? [])
+        {
+            items.Add(new TextItem(VideoBlock(video)));
         }
 
         items.Add(new TextItem(ParagraphBlock("")));
@@ -211,6 +222,25 @@ public static class GutenbergBuilder
         }
 
         sb.Append("</figure>\n<!-- /wp:image -->\n");
+        return sb.ToString();
+    }
+
+    private static string VideoBlock(VideoInfo video)
+    {
+        var sb = new StringBuilder();
+        sb.Append("<!-- wp:video {\"id\":").Append(video.MediaId).Append("} -->\n");
+        sb.Append("<figure class=\"wp-block-video\"><video controls src=\"")
+          .Append(WebUtility.HtmlEncode(video.Url))
+          .Append("\"></video>");
+
+        if (!string.IsNullOrWhiteSpace(video.Caption))
+        {
+            sb.Append("<figcaption class=\"wp-element-caption\">")
+              .Append(WebUtility.HtmlEncode(video.Caption))
+              .Append("</figcaption>");
+        }
+
+        sb.Append("</figure>\n<!-- /wp:video -->\n");
         return sb.ToString();
     }
 }

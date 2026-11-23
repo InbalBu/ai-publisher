@@ -49,9 +49,17 @@ public sealed class ArticlePublisher(
             // Manual mode publishes the operator's text as typed, but the Yoast
             // fields are still written by AI from that text. Started here, with the
             // uploads, so it overlaps them. In AI mode they come with the article.
-            Task<SeoFields>? manualSeoTask = request.UseAi
-                ? null
-                : gemini.GenerateSeoAsync(request.Title!, request.Subtitle!, request.RawText, categoryName, ct);
+            Task<SeoFields>? manualSeoTask = null;
+            if (!request.UseAi)
+            {
+                // Small copies, so Gemini can see each photo and describe it for alt text.
+                IReadOnlyList<byte[]> altTextImages = request.Images
+                    .Select(image => ReadImage(() => images.ProcessForAltText(image.Bytes), image.FileName).Bytes)
+                    .ToArray();
+
+                manualSeoTask = gemini.GenerateSeoAsync(
+                    request.Title!, request.Subtitle!, request.RawText, altTextImages, categoryName, ct);
+            }
 
             Task<GutenbergBuilder.ImageInfo>[] bodyUploadTasks = request.Images
                 .Select(image => UploadBodyImageAsync(image, uploadedMediaIds, ct))
@@ -60,7 +68,11 @@ public sealed class ArticlePublisher(
             Task<WpMedia> featuredUploadTask = UploadFeaturedImageAsync(
                 request.Images[request.FeaturedImageIndex], uploadedMediaIds, ct);
 
-            await Task.WhenAll([.. bodyUploadTasks, featuredUploadTask]);
+            Task<GutenbergBuilder.VideoInfo>[] videoUploadTasks = request.Videos
+                .Select(video => UploadVideoAsync(video, uploadedMediaIds, ct))
+                .ToArray();
+
+            await Task.WhenAll([.. bodyUploadTasks, featuredUploadTask, .. videoUploadTasks]);
             GeneratedArticle article = await generationTask;
 
             if (manualSeoTask is not null)
@@ -69,13 +81,20 @@ public sealed class ArticlePublisher(
                 article.FocusKeyword = seo.FocusKeyword;
                 article.SeoTitle = seo.SeoTitle;
                 article.MetaDescription = seo.MetaDescription;
+
+                // Placements are one per upload, in upload order, so the index lines up with the photo.
+                foreach (ImagePlacement placement in article.ImagePlacements)
+                {
+                    placement.AltText = seo.ImageAltTexts[placement.ImageIndex];
+                }
             }
 
             GutenbergBuilder.ImageInfo[] bodyImages = bodyUploadTasks.Select(t => t.Result).ToArray();
             await ApplyAltTextAsync(bodyImages, article.ImagePlacements, ct);
             bodyImages = MergeAltText(bodyImages, article.ImagePlacements);
 
-            string content = GutenbergBuilder.Build(article, bodyImages);
+            GutenbergBuilder.VideoInfo[] videos = videoUploadTasks.Select(t => t.Result).ToArray();
+            string content = GutenbergBuilder.Build(article, bodyImages, videos);
 
             IReadOnlyList<int> topicalTagIds = await wordPress.ResolveOrCreateTagIdsAsync(article.Tags, ct);
             int[] allTagIds = ArticleFormat.BoilerplateTagIds.Concat(topicalTagIds).Distinct().ToArray();
@@ -196,7 +215,39 @@ public sealed class ArticlePublisher(
         {
             throw new PublishFailure(PublishCodes.ManualFieldsMissing, "Title or subtitle blank with AI generation off.");
         }
+
+        if (request.Videos.Count > ArticleFormat.MaxVideos)
+        {
+            throw new PublishFailure(
+                PublishCodes.TooManyVideos,
+                $"{request.Videos.Count} videos, limit {ArticleFormat.MaxVideos}.",
+                $"ניתן להעלות עד {ArticleFormat.MaxVideos} סרטונים לכתבה אחת. הקטינו את מספר הסרטונים ונסו שוב.");
+        }
+
+        foreach (UploadedVideo video in request.Videos)
+        {
+            if (video.Bytes.Length > ArticleFormat.VideoMaxBytes)
+            {
+                throw new PublishFailure(
+                    PublishCodes.VideoTooLarge,
+                    $"Video '{video.FileName}' is {video.Bytes.Length} bytes, limit {ArticleFormat.VideoMaxBytes}.",
+                    $"קובץ הווידאו '{video.FileName}' גדול מדי (מקסימום {ArticleFormat.VideoMaxBytes / 1_000_000} מגה). הקטינו אותו ונסו שוב.");
+            }
+
+            if (GetVideoContentType(video.FileName) is null)
+            {
+                throw new PublishFailure(
+                    PublishCodes.VideoFormatInvalid,
+                    $"Video '{video.FileName}' has an unsupported extension.");
+            }
+        }
     }
+
+    /// <summary>Null when the file's extension isn't one of the supported video formats.</summary>
+    private static string? GetVideoContentType(string fileName) =>
+        ArticleFormat.VideoContentTypesByExtension.TryGetValue(Path.GetExtension(fileName), out string? contentType)
+            ? contentType
+            : null;
 
     /// <summary>
     /// The no-AI equivalent of <see cref="GeminiService.GenerateAsync"/>: builds
@@ -315,6 +366,23 @@ public sealed class ArticlePublisher(
 
         string? caption = string.IsNullOrWhiteSpace(image.Caption) ? null : image.Caption.Trim();
         return new GutenbergBuilder.ImageInfo(media.Id, media.SourceUrl, processed.Width, processed.Height, "", caption);
+    }
+
+    private async Task<GutenbergBuilder.VideoInfo> UploadVideoAsync(
+        UploadedVideo video, List<int> uploadedMediaIds, CancellationToken ct)
+    {
+        // Validated in Validate(), so the content type is always known here.
+        string contentType = GetVideoContentType(video.FileName)!;
+        string extension = Path.GetExtension(video.FileName);
+        WpMedia media = await wordPress.UploadMediaAsync(video.Bytes, $"video-{Guid.NewGuid():N}{extension}", contentType, ct);
+
+        lock (uploadedMediaIds)
+        {
+            uploadedMediaIds.Add(media.Id);
+        }
+
+        string? caption = string.IsNullOrWhiteSpace(video.Caption) ? null : video.Caption.Trim();
+        return new GutenbergBuilder.VideoInfo(media.Id, media.SourceUrl, caption);
     }
 
     private async Task<WpMedia> UploadFeaturedImageAsync(

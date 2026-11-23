@@ -105,6 +105,24 @@ public sealed class ImageProcessor
         return Encode(image, ArticleFormat.BodyImageMaxBytes);
     }
 
+    /// <summary>
+    /// A small copy of the photo for Gemini to describe when writing alt text.
+    /// Fit within 768x768: Gemini bills an image up to that size as one 258-token
+    /// tile, so a bigger copy would only add cost without improving the description.
+    /// </summary>
+    public ProcessedImage ProcessForAltText(byte[] input)
+    {
+        using Image image = Image.Load(input);
+        image.Mutate(x => x.AutoOrient());
+        image.Mutate(x => x.Resize(new ResizeOptions
+        {
+            Size = new Size(768, 768),
+            Mode = ResizeMode.Max,
+        }));
+
+        return Encode(image, ArticleFormat.BodyImageMaxBytes);
+    }
+
     private static ProcessedImage Encode(Image image, int maxBytes)
     {
         image.Metadata.ExifProfile = null;

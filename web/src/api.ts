@@ -28,7 +28,7 @@ export class PublishError extends Error {
 const HTTP_FAILURES: Record<number, { code: string; message: string }> = {
   400: { code: 'BAD_FORM', message: 'הטופס לא נשלח כראוי. רעננו את הדף ונסו שוב.' },
   401: { code: 'SESSION_EXPIRED', message: 'פג תוקף ההתחברות. התחברו מחדש ונסו שוב. הטופס נשמר.' },
-  413: { code: 'REQUEST_TOO_LARGE', message: 'הקבצים שנשלחו גדולים מדי. הקטינו את התמונות או העלו פחות תמונות ונסו שוב.' },
+  413: { code: 'REQUEST_TOO_LARGE', message: 'הקבצים שנשלחו גדולים מדי. הקטינו את התמונות/הסרטונים או העלו פחות קבצים ונסו שוב.' },
   429: { code: 'RATE_LIMITED', message: 'נשלחו יותר מדי בקשות לפרסום בזמן קצר. המתינו כמה דקות ונסו שוב.' },
   502: { code: 'SERVER_UNAVAILABLE', message: 'השרת לא הגיב כרגע (תקלה זמנית). נסו שוב בעוד רגע.' },
   503: { code: 'SERVER_UNAVAILABLE', message: 'השרת לא הגיב כרגע (תקלה זמנית). נסו שוב בעוד רגע.' },
@@ -87,6 +87,9 @@ export interface PublishArgs {
   images: File[]
   /** One entry per image, same order, '' where the operator left the credit blank. */
   captions: string[]
+  videos: File[]
+  /** One entry per video, same order, '' where the operator left the credit blank. */
+  videoCaptions: string[]
   /** false: title/subtitle come from the operator and the body is not rewritten. */
   useAi: boolean
   /** Required, and used, only when useAi is false. */
@@ -107,6 +110,10 @@ export async function publishArticle(args: PublishArgs): Promise<PublishResult> 
     form.append('images', args.images[i], args.images[i].name)
     // Appended in lockstep with the file above; the server zips them by index.
     form.append('imageCaptions', args.captions[i] ?? '')
+  }
+  for (let i = 0; i < args.videos.length; i++) {
+    form.append('videos', args.videos[i], args.videos[i].name)
+    form.append('videoCaptions', args.videoCaptions[i] ?? '')
   }
 
   let response: Response

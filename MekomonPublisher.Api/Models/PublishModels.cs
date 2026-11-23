@@ -32,6 +32,12 @@ public sealed class PublishRequest
     public required int FeaturedImageIndex { get; init; }
 
     public required IReadOnlyList<UploadedImage> Images { get; init; }
+
+    /// <summary>
+    /// Optional. Uploaded as-is (no AI placement, no processing) and appended
+    /// to the end of the body, in upload order.
+    /// </summary>
+    public IReadOnlyList<UploadedVideo> Videos { get; init; } = [];
 }
 
 public sealed class UploadedImage
@@ -46,6 +52,16 @@ public sealed class UploadedImage
     /// photo, which the model has no way of actually knowing. Null or blank
     /// means no caption is added for this image at all, full stop.
     /// </summary>
+    public string? Caption { get; init; }
+}
+
+public sealed class UploadedVideo
+{
+    public required string FileName { get; init; }
+
+    public required byte[] Bytes { get; init; }
+
+    /// <summary>Credit typed by the operator, same rule as <see cref="UploadedImage.Caption"/>.</summary>
     public string? Caption { get; init; }
 }
 

@@ -13,6 +13,12 @@ export interface DraftImage {
   caption: string
 }
 
+export interface DraftVideo {
+  file: File
+  /** Credit, '' when the operator left it blank. */
+  caption: string
+}
+
 export interface Draft {
   rawText: string
   useAi: boolean
@@ -21,6 +27,7 @@ export interface Draft {
   categoryId: number | ''
   images: DraftImage[]
   featuredIndex: number
+  videos: DraftVideo[]
 }
 
 function openDatabase(): Promise<IDBDatabase> {

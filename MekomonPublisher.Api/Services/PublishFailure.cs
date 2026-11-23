@@ -25,6 +25,9 @@ public static class PublishCodes
     public const string ManualFieldsMissing = "MANUAL_FIELDS_MISSING";
     public const string BadForm = "BAD_FORM";
     public const string ImageUnreadable = "IMAGE_UNREADABLE";
+    public const string TooManyVideos = "TOO_MANY_VIDEOS";
+    public const string VideoTooLarge = "VIDEO_TOO_LARGE";
+    public const string VideoFormatInvalid = "VIDEO_FORMAT_INVALID";
 
     // The session and the connection.
     public const string SessionExpired = "SESSION_EXPIRED";
@@ -75,10 +78,13 @@ public static class PublishMessages
         PublishCodes.ManualFieldsMissing => "במצב בלי AI חובה למלא כותרת ראשית וכותרת משנה.",
         PublishCodes.BadForm => "הטופס לא נשלח כראוי. רעננו את הדף ונסו שוב.",
         PublishCodes.ImageUnreadable => "אחת התמונות לא נקראה כראוי. ודאו שהקובץ הוא תמונה תקינה (JPG או PNG) ונסו שוב.",
+        PublishCodes.TooManyVideos => "הועלו יותר מדי קובצי וידאו. הקטינו את מספר הסרטונים ונסו שוב.",
+        PublishCodes.VideoTooLarge => "קובץ הווידאו גדול מדי. הקטינו אותו ונסו שוב.",
+        PublishCodes.VideoFormatInvalid => "פורמט הווידאו אינו נתמך. העלו קובץ MP4, MOV או WebM.",
 
         PublishCodes.SessionExpired => "פג תוקף ההתחברות. התחברו מחדש ונסו שוב. הטופס נשמר.",
         PublishCodes.RateLimited => "נשלחו יותר מדי בקשות לפרסום בזמן קצר. המתינו כמה דקות ונסו שוב.",
-        PublishCodes.RequestTooLarge => "הקבצים שנשלחו גדולים מדי. הקטינו את התמונות או העלו פחות תמונות ונסו שוב.",
+        PublishCodes.RequestTooLarge => "הקבצים שנשלחו גדולים מדי. הקטינו את התמונות/הסרטונים או העלו פחות קבצים ונסו שוב.",
         PublishCodes.Network => "בעיית תקשורת עם השרת. בדקו את החיבור לאינטרנט ונסו שוב.",
         PublishCodes.ClientClosed => "החיבור נותק לפני שהפרסום הסתיים (הדף נסגר או הרשת נפלה). הכתבה לא פורסמה, נסו שוב.",
         PublishCodes.ServerUnavailable => "השרת לא הגיב כרגע (תקלה זמנית). נסו שוב בעוד רגע.",
@@ -96,7 +102,7 @@ public static class PublishMessages
 
         PublishCodes.WpAuth => "אין לנו הרשאה לפרסם באתר מקומון ראשון. פרטי ההתחברות לאתר כנראה פגי תוקף. יש לפנות למנהל המערכת.",
         PublishCodes.WpNotFound => "כתובת האתר או הנתיב לפרסום לא נמצאו. יש לפנות למנהל המערכת.",
-        PublishCodes.WpFileTooLarge => "אחת התמונות גדולה מדי עבור האתר. הקטינו את התמונות ונסו שוב.",
+        PublishCodes.WpFileTooLarge => "אחד הקבצים (תמונה או וידאו) גדול מדי עבור האתר. הקטינו אותו ונסו שוב.",
         PublishCodes.WpRejected => "האתר דחה את הכתבה או את התמונות (ייתכן שיש תוכן לא תקין). נסו שוב, ואם זה חוזר פנו לתמיכה עם קוד השגיאה.",
         PublishCodes.WpBusy => "האתר מגביל את כמות הבקשות כרגע. המתינו דקה ונסו שוב.",
         PublishCodes.WpDown => "אתר מקומון ראשון לא הגיב כראוי (תקלה זמנית באתר). נסו שוב בעוד כמה דקות.",

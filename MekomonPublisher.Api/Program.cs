@@ -78,6 +78,15 @@ builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(Gemin
 builder.Services.Configure<WordPressOptions>(builder.Configuration.GetSection(WordPressOptions.SectionName));
 builder.Services.Configure<SecurityOptions>(builder.Configuration.GetSection(SecurityOptions.SectionName));
 
+// Kestrel's own default (~28.6 MB) and the form parser's default (128 MB)
+// are both below what a few video uploads plus images need in one /api/publish
+// request (see ArticleFormat.VideoMaxBytes/MaxVideos), so both are raised
+// together - raising only one still leaves the lower one as the real cap.
+const long MaxPublishRequestBytes = 300_000_000;
+builder.WebHost.ConfigureKestrel(options => options.Limits.MaxRequestBodySize = MaxPublishRequestBytes);
+builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
+    options.MultipartBodyLengthLimit = MaxPublishRequestBytes);
+
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlite(builder.Configuration.GetConnectionString("Default")
         ?? "Data Source=App_Data/mekomon-publisher.db"));
@@ -300,18 +309,35 @@ app.MapPost("/api/publish", async (HttpRequest request, ArticlePublisher publish
         return Results.BadRequest(new { error = "categoryId and featuredImageIndex must be integers." });
     }
 
-    // One "imageCaptions" value per image, in the same order the files were
-    // appended, sent even when empty so the two lists always line up by index.
+    // "images"/"videos" are separate form field names, so files are fetched by
+    // name rather than positionally - otherwise the two kinds would mix
+    // together in upload order instead of staying in their own lists.
+    // One "imageCaptions"/"videoCaptions" value per file, in the same order
+    // the files were appended, sent even when empty so the lists line up by index.
+    IReadOnlyList<IFormFile> imageFiles = form.Files.GetFiles("images");
     Microsoft.Extensions.Primitives.StringValues captions = form["imageCaptions"];
 
     var images = new List<UploadedImage>();
-    for (var i = 0; i < form.Files.Count; i++)
+    for (var i = 0; i < imageFiles.Count; i++)
     {
-        IFormFile file = form.Files[i];
+        IFormFile file = imageFiles[i];
         using var buffer = new MemoryStream();
         await file.CopyToAsync(buffer, ct);
         string? caption = i < captions.Count && !string.IsNullOrWhiteSpace(captions[i]) ? captions[i] : null;
         images.Add(new UploadedImage { FileName = file.FileName, Bytes = buffer.ToArray(), Caption = caption });
+    }
+
+    IReadOnlyList<IFormFile> videoFiles = form.Files.GetFiles("videos");
+    Microsoft.Extensions.Primitives.StringValues videoCaptions = form["videoCaptions"];
+
+    var videos = new List<UploadedVideo>();
+    for (var i = 0; i < videoFiles.Count; i++)
+    {
+        IFormFile file = videoFiles[i];
+        using var buffer = new MemoryStream();
+        await file.CopyToAsync(buffer, ct);
+        string? caption = i < videoCaptions.Count && !string.IsNullOrWhiteSpace(videoCaptions[i]) ? videoCaptions[i] : null;
+        videos.Add(new UploadedVideo { FileName = file.FileName, Bytes = buffer.ToArray(), Caption = caption });
     }
 
     var publishRequest = new PublishRequest
@@ -321,6 +347,7 @@ app.MapPost("/api/publish", async (HttpRequest request, ArticlePublisher publish
         Status = form["status"].ToString(),
         FeaturedImageIndex = featuredImageIndex,
         Images = images,
+        Videos = videos,
         // Missing/unparseable defaults to true so older clients (and any
         // request that simply omits the field) keep today's AI behavior.
         UseAi = !bool.TryParse(form["useAi"], out bool useAi) || useAi,

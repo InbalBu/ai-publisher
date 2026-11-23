@@ -22,6 +22,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     private const int SeoTitleMaxLength = 66;
     private const int MetaDescriptionMinLength = 120;
     private const int MetaDescriptionMaxLength = 155;
+    private const int AltTextMaxLength = 125;
 
     public async Task<GeneratedArticle> GenerateAsync(
         string rawText, string categoryName, int imageCount, CancellationToken ct)
@@ -90,7 +91,12 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     /// checks is retried, not published, the same as a bad article is.
     /// </summary>
     public async Task<SeoFields> GenerateSeoAsync(
-        string title, string subtitle, string rawText, string categoryName, CancellationToken ct)
+        string title,
+        string subtitle,
+        string rawText,
+        IReadOnlyList<byte[]> images,
+        string categoryName,
+        CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(_options.ApiKey) || string.IsNullOrWhiteSpace(_options.Model))
         {
@@ -101,8 +107,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
         for (var attempt = 1; attempt <= 2; attempt++)
         {
-            string prompt = BuildSeoPrompt(title, subtitle, rawText, categoryName, lastError);
-            string responseText = await CallGeminiAsync(prompt, ct, BuildSeoSchema());
+            string prompt = BuildSeoPrompt(title, subtitle, rawText, images.Count, categoryName, lastError);
+            string responseText = await CallGeminiAsync(prompt, ct, BuildSeoSchema(), images);
 
             SeoFields? seo;
             try
@@ -124,8 +130,12 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             seo.FocusKeyword = (TextSanitizer.Clean(seo.FocusKeyword) ?? "").Trim();
             seo.SeoTitle = (TextSanitizer.Clean(seo.SeoTitle) ?? "").Trim();
             seo.MetaDescription = (TextSanitizer.Clean(seo.MetaDescription) ?? "").Trim();
+            seo.ImageAltTexts = seo.ImageAltTexts
+                .Select(alt => (TextSanitizer.Clean(alt) ?? "").Trim())
+                .ToList();
 
-            lastError = SeoProblem(seo.FocusKeyword, seo.SeoTitle, seo.MetaDescription, rawText);
+            lastError = SeoProblem(seo.FocusKeyword, seo.SeoTitle, seo.MetaDescription, rawText)
+                ?? AltTextProblem(seo.ImageAltTexts, images.Count);
             if (lastError is null)
             {
                 return seo;
@@ -175,7 +185,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     }
 
     private static string BuildSeoPrompt(
-        string title, string subtitle, string rawText, string categoryName, string? repairNote)
+        string title, string subtitle, string rawText, int imageCount, string categoryName, string? repairNote)
     {
         var sb = new StringBuilder();
 
@@ -184,6 +194,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         sb.AppendLine("- focusKeyword: the one or two words naming the central person, business, or topic. It must appear word for word in the article text below.");
         sb.AppendLine($"- seoTitle: at most {SeoTitleMaxLength} characters. It MUST begin with focusKeyword exactly as written. Do not repeat the site name.");
         sb.AppendLine($"- metaDescription: a genuine summary of {MetaDescriptionMinLength} to {MetaDescriptionMaxLength} characters, not the title repeated. It MUST contain focusKeyword.");
+        sb.AppendLine($"- imageAltTexts: exactly {imageCount} entries, one per attached photo, in the order the photos are attached. Each is a short Hebrew description of what that photo actually shows, at most {AltTextMaxLength} characters. It is a neutral description, not a caption or a photo credit, and it never invents people or places that are not visible.");
         sb.AppendLine("- Hebrew, right-to-left. Use the Hebrew gershayim ״ and geresh ׳ characters, never straight ASCII quotes or apostrophes.");
         sb.AppendLine();
         sb.AppendLine($"Category: {categoryName}");
@@ -210,9 +221,35 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             ["focusKeyword"] = new JsonObject { ["type"] = "string" },
             ["seoTitle"] = new JsonObject { ["type"] = "string" },
             ["metaDescription"] = new JsonObject { ["type"] = "string" },
+            ["imageAltTexts"] = new JsonObject
+            {
+                ["type"] = "array",
+                ["items"] = new JsonObject { ["type"] = "string" },
+            },
         },
-        ["required"] = new JsonArray { "focusKeyword", "seoTitle", "metaDescription" },
+        ["required"] = new JsonArray { "focusKeyword", "seoTitle", "metaDescription", "imageAltTexts" },
     };
+
+    /// <summary>Checks the per-photo alt texts: one per photo, none empty, none over the limit.</summary>
+    private static string? AltTextProblem(IReadOnlyList<string> altTexts, int imageCount)
+    {
+        if (altTexts.Count != imageCount)
+        {
+            return $"imageAltTexts has {altTexts.Count} entries, expected {imageCount}.";
+        }
+
+        if (altTexts.Any(alt => alt.Length == 0))
+        {
+            return "an imageAltTexts entry is empty.";
+        }
+
+        if (altTexts.Any(alt => alt.Length > AltTextMaxLength))
+        {
+            return $"an imageAltTexts entry is longer than {AltTextMaxLength} characters.";
+        }
+
+        return null;
+    }
 
     /// <summary>
     /// Finds the union bounding box of any human faces in the featured image,
@@ -328,8 +365,22 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         }
     }
 
-    private async Task<string> CallGeminiAsync(string prompt, CancellationToken ct, JsonObject? schema = null)
+    private async Task<string> CallGeminiAsync(
+        string prompt, CancellationToken ct, JsonObject? schema = null, IReadOnlyList<byte[]>? images = null)
     {
+        var parts = new JsonArray { new JsonObject { ["text"] = prompt } };
+        foreach (byte[] image in images ?? [])
+        {
+            parts.Add(new JsonObject
+            {
+                ["inline_data"] = new JsonObject
+                {
+                    ["mime_type"] = "image/jpeg",
+                    ["data"] = Convert.ToBase64String(image),
+                },
+            });
+        }
+
         var body = new JsonObject
         {
             ["contents"] = new JsonArray
@@ -337,7 +388,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 new JsonObject
                 {
                     ["role"] = "user",
-                    ["parts"] = new JsonArray { new JsonObject { ["text"] = prompt } },
+                    ["parts"] = parts,
                 },
             },
             ["generationConfig"] = new JsonObject

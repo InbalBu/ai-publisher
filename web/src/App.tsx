@@ -32,11 +32,22 @@ interface ImageEntry {
   caption: string
 }
 
+interface VideoEntry {
+  file: File
+  previewUrl: string
+  /** Credit, same rule as ImageEntry.caption. */
+  caption: string
+}
+
 const MIN_RAW_TEXT_LENGTH = 50
 /** Must match ArticlePublisher.MaxRawTextLength on the server. */
 const MAX_RAW_TEXT_LENGTH = 6000
 /** Yoast's recommended minimum for an article body. Below it the form warns, but does not block. */
 const MIN_WORD_COUNT = 300
+/** Must match ArticleFormat.MaxVideos / VideoMaxBytes on the server. */
+const MAX_VIDEOS = 3
+const MAX_VIDEO_BYTES = 50 * 1000 * 1000
+const VIDEO_ACCEPT = 'video/mp4,video/quicktime,video/webm'
 
 function countWords(text: string): number {
   const trimmed = text.trim()
@@ -75,7 +86,9 @@ function App() {
   const [categoryId, setCategoryId] = useState<number | ''>('')
   const [images, setImages] = useState<ImageEntry[]>([])
   const [featuredIndex, setFeaturedIndex] = useState(0)
+  const [videos, setVideos] = useState<VideoEntry[]>([])
   const [dragOver, setDragOver] = useState(false)
+  const [videoDragOver, setVideoDragOver] = useState(false)
   const [submitting, setSubmitting] = useState<'publish' | 'draft' | null>(null)
   const [result, setResult] = useState<PublishResult | null>(null)
   // Saving starts only after the stored draft has been read, so the empty initial
@@ -108,6 +121,14 @@ function App() {
           })),
         )
         setFeaturedIndex(draft.featuredIndex)
+        // Older saved drafts predate video support and have no videos field.
+        setVideos(
+          (draft.videos ?? []).map((video) => ({
+            file: video.file,
+            previewUrl: URL.createObjectURL(video.file),
+            caption: video.caption,
+          })),
+        )
       }
       setDraftLoaded(true)
     })
@@ -125,14 +146,18 @@ function App() {
         categoryId,
         images: images.map(({ file, caption }) => ({ file, caption })),
         featuredIndex,
+        videos: videos.map(({ file, caption }) => ({ file, caption })),
       })
     }, 400)
     return () => window.clearTimeout(timer)
-  }, [draftLoaded, rawText, useAi, title, subtitle, categoryId, images, featuredIndex])
+  }, [draftLoaded, rawText, useAi, title, subtitle, categoryId, images, featuredIndex, videos])
 
   useEffect(() => {
-    // Release object URLs on unmount only; per-change cleanup happens in removeImage.
-    return () => images.forEach((image) => URL.revokeObjectURL(image.previewUrl))
+    // Release object URLs on unmount only; per-change cleanup happens in removeImage/removeVideo.
+    return () => {
+      images.forEach((image) => URL.revokeObjectURL(image.previewUrl))
+      videos.forEach((video) => URL.revokeObjectURL(video.previewUrl))
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -169,6 +194,39 @@ function App() {
     })
   }
 
+  function addVideos(fileList: FileList | null) {
+    if (!fileList) return
+    setVideos((prev) => {
+      const room = Math.max(0, MAX_VIDEOS - prev.length)
+      const added = Array.from(fileList)
+        .filter((file) => file.type.startsWith('video/') && file.size <= MAX_VIDEO_BYTES)
+        .slice(0, room)
+        .map((file) => ({
+          file,
+          previewUrl: URL.createObjectURL(file),
+          caption: '',
+        }))
+      return [...prev, ...added]
+    })
+  }
+
+  function handleVideoDrop(e: DragEvent<HTMLLabelElement>) {
+    e.preventDefault()
+    setVideoDragOver(false)
+    addVideos(e.dataTransfer.files)
+  }
+
+  function updateVideoCaption(index: number, caption: string) {
+    setVideos((prev) => prev.map((video, i) => (i === index ? { ...video, caption } : video)))
+  }
+
+  function removeVideo(index: number) {
+    setVideos((prev) => {
+      URL.revokeObjectURL(prev[index].previewUrl)
+      return prev.filter((_, i) => i !== index)
+    })
+  }
+
   const wordCount = countWords(rawText)
 
   const canSubmit =
@@ -181,6 +239,7 @@ function App() {
 
   function resetForm() {
     images.forEach((image) => URL.revokeObjectURL(image.previewUrl))
+    videos.forEach((video) => URL.revokeObjectURL(video.previewUrl))
     setRawText('')
     setUseAi(true)
     setTitle('')
@@ -188,6 +247,7 @@ function App() {
     setCategoryId('')
     setImages([])
     setFeaturedIndex(0)
+    setVideos([])
   }
 
   async function handleSubmit(status: 'publish' | 'draft') {
@@ -203,6 +263,8 @@ function App() {
         featuredImageIndex: featuredIndex,
         images: images.map((i) => i.file),
         captions: images.map((i) => i.caption),
+        videos: videos.map((v) => v.file),
+        videoCaptions: videos.map((v) => v.caption),
         useAi,
         title,
         subtitle,
@@ -513,6 +575,102 @@ function App() {
                     )
                   })}
                 </Box>
+              )}
+            </Box>
+
+            <Box>
+              <SectionLabel>סרטונים (אופציונלי)</SectionLabel>
+
+              <Box
+                component="label"
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setVideoDragOver(true)
+                }}
+                onDragLeave={() => setVideoDragOver(false)}
+                onDrop={handleVideoDrop}
+                sx={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 0.5,
+                  textAlign: 'center',
+                  cursor: videos.length >= MAX_VIDEOS ? 'default' : 'pointer',
+                  borderRadius: 3,
+                  border: '2px dashed',
+                  borderColor: videoDragOver ? 'primary.main' : 'divider',
+                  bgcolor: videoDragOver ? 'action.hover' : 'transparent',
+                  py: 3,
+                  px: 2,
+                  opacity: videos.length >= MAX_VIDEOS ? 0.5 : 1,
+                  transition: 'all 0.15s ease',
+                }}
+              >
+                <Typography variant="h5" component="span">
+                  🎬
+                </Typography>
+                <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                  לחצו להעלאת סרטונים או גררו אותם לכאן
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  עד {MAX_VIDEOS} סרטונים, {MAX_VIDEO_BYTES / 1_000_000} מגה כל אחד (MP4 / MOV / WebM)
+                </Typography>
+                <input
+                  type="file"
+                  accept={VIDEO_ACCEPT}
+                  multiple
+                  hidden
+                  disabled={videos.length >= MAX_VIDEOS}
+                  onChange={(e) => addVideos(e.target.files)}
+                />
+              </Box>
+
+              {videos.length > 0 && (
+                <Stack spacing={1.5} sx={{ mt: 2 }}>
+                  {videos.map((video, index) => (
+                    <Paper
+                      key={video.previewUrl}
+                      variant="outlined"
+                      sx={{ overflow: 'hidden', borderRadius: 2.5 }}
+                    >
+                      <Box sx={{ position: 'relative' }}>
+                        <Box
+                          component="video"
+                          src={video.previewUrl}
+                          controls
+                          sx={{ width: '100%', maxHeight: 220, display: 'block', bgcolor: 'common.black' }}
+                        />
+                        <IconButton
+                          size="small"
+                          onClick={() => removeVideo(index)}
+                          aria-label="הסרת סרטון"
+                          sx={{
+                            position: 'absolute',
+                            insetInlineEnd: 4,
+                            top: 4,
+                            bgcolor: 'rgba(0,0,0,0.55)',
+                            color: 'common.white',
+                            '&:hover': { bgcolor: 'rgba(0,0,0,0.75)' },
+                            width: 26,
+                            height: 26,
+                          }}
+                        >
+                          ✕
+                        </IconButton>
+                      </Box>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        placeholder="קרדיט לסרטון (אופציונלי)"
+                        value={video.caption}
+                        onChange={(e) => updateVideoCaption(index, e.target.value)}
+                        variant="standard"
+                        sx={{ px: 1, py: 0.5 }}
+                      />
+                    </Paper>
+                  ))}
+                </Stack>
               )}
             </Box>
           </Stack>

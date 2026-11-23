@@ -14,5 +14,5 @@ public sealed class WordPressOptions
 
     public int RequestTimeoutSeconds { get; set; } = 30;
 
-    public int MediaUploadTimeoutSeconds { get; set; } = 60;
+    public int MediaUploadTimeoutSeconds { get; set; } = 120;
 }
