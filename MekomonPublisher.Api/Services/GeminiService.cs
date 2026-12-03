@@ -142,13 +142,16 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             }
 
             seo.FocusKeyword = (TextSanitizer.Clean(seo.FocusKeyword) ?? "").Trim();
-            seo.SeoTitle = (TextSanitizer.Clean(seo.SeoTitle) ?? "").Trim();
             seo.MetaDescription = (TextSanitizer.Clean(seo.MetaDescription) ?? "").Trim();
             seo.ImageAltTexts = seo.ImageAltTexts
                 .Select(alt => (TextSanitizer.Clean(alt) ?? "").Trim())
                 .ToList();
 
-            lastError = SeoProblem(seo.FocusKeyword, seo.SeoTitle, seo.MetaDescription, rawText)
+            // The title itself (and so the SEO title, which is just this same title) is never
+            // rewritten in manual mode - checked here against the operator's own text, not
+            // against anything Gemini wrote, and only required to contain the keyword
+            // somewhere, not to start with it, since the title can't be adjusted to fit.
+            lastError = SeoProblem(seo.FocusKeyword, title, seo.MetaDescription, rawText, titleIsEditable: false)
                 ?? AltTextProblem(seo.ImageAltTexts, images.Count);
 
             if (lastError is null && await wordPress.FocusKeywordExistsAsync(seo.FocusKeyword, ct))
@@ -167,13 +170,18 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
     /// <summary>
     /// Returns why these SEO fields would show red in Yoast's keyphrase checks,
-    /// or null when they pass. The same rules apply in both modes.
+    /// or null when they pass.
     /// <paramref name="bodyOpening"/> is the raw/HTML text the article's body
     /// actually opens with (the first block in AI mode, the raw text itself in
     /// manual mode), since Yoast's keyphrase check is specifically about the
     /// very first sentence, not the article at large.
+    /// <paramref name="titleIsEditable"/> is false in manual mode: the operator's
+    /// title (and so the SEO title, which is just that same title) is never
+    /// rewritten, so it can only be checked for containing the keyword somewhere,
+    /// never adjusted to start with it or fit a length cap.
     /// </summary>
-    private static string? SeoProblem(string focusKeyword, string seoTitle, string metaDescription, string bodyOpening)
+    private static string? SeoProblem(
+        string focusKeyword, string seoTitle, string metaDescription, string bodyOpening, bool titleIsEditable = true)
     {
         if (focusKeyword.Length == 0)
         {
@@ -186,14 +194,21 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             return $"focusKeyword '{focusKeyword}' does not appear in the article's first sentence ('{firstSentence}').";
         }
 
-        if (seoTitle.Length == 0 || seoTitle.Length > SeoTitleMaxLength)
+        if (titleIsEditable)
         {
-            return $"seoTitle is {seoTitle.Length} characters, it must be between 1 and {SeoTitleMaxLength}.";
-        }
+            if (seoTitle.Length == 0 || seoTitle.Length > SeoTitleMaxLength)
+            {
+                return $"seoTitle is {seoTitle.Length} characters, it must be between 1 and {SeoTitleMaxLength}.";
+            }
 
-        if (!seoTitle.StartsWith(focusKeyword, StringComparison.OrdinalIgnoreCase))
+            if (!seoTitle.StartsWith(focusKeyword, StringComparison.OrdinalIgnoreCase))
+            {
+                return "seoTitle does not start with focusKeyword.";
+            }
+        }
+        else if (!seoTitle.Contains(focusKeyword, StringComparison.OrdinalIgnoreCase))
         {
-            return "seoTitle does not start with focusKeyword.";
+            return $"focusKeyword '{focusKeyword}' does not appear anywhere in the title, which is never rewritten in manual mode ('{seoTitle}').";
         }
 
         if (metaDescription.Length is < MetaDescriptionMinLength or > MetaDescriptionMaxLength)
@@ -258,8 +273,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
         sb.AppendLine("You are the SEO editor for מקומון ראשון, a Hebrew local news site. Write the SEO fields for the article below and return ONLY the JSON described by the response schema, nothing else.");
         sb.AppendLine();
-        sb.AppendLine("- focusKeyword: the one or two words naming the central person, business, or topic. It MUST appear word for word in the very first sentence of the article text below (the text itself will not be rewritten, so pick a focusKeyword that genuinely appears there). It also must not already be the focus keyword of another article already published on the site; if it plausibly could be, make it more specific (e.g. a full name instead of a role, or add the location/context) so it stays unique to this article.");
-        sb.AppendLine($"- seoTitle: at most {SeoTitleMaxLength} characters. It MUST begin with focusKeyword exactly as written. Do not repeat the site name.");
+        sb.AppendLine("- The Title below is final and will be published exactly as given - it is not yours to rewrite, and there is no seoTitle field to write either; Google's SEO title will simply be this same Title, unchanged.");
+        sb.AppendLine("- focusKeyword: the one or two words naming the central person, business, or topic. It MUST appear word for word both in the very first sentence of the article text below AND somewhere in the Title below (the text and the Title will not be rewritten, so pick a focusKeyword that genuinely appears in both). It also must not already be the focus keyword of another article already published on the site; if it plausibly could be, make it more specific (e.g. a full name instead of a role, or add the location/context) so it stays unique to this article.");
         sb.AppendLine($"- metaDescription: a genuine summary of {MetaDescriptionMinLength} to {MetaDescriptionMaxLength} characters, not the title repeated. It MUST contain focusKeyword.");
         sb.AppendLine($"- imageAltTexts: exactly {imageCount} entries, one per attached photo, in the order the photos are attached. Each is a short Hebrew description of what that photo actually shows, at most {AltTextMaxLength} characters. It is a neutral description, not a caption or a photo credit, and it never invents people or places that are not visible.");
         sb.AppendLine("- Hebrew, right-to-left. Use the Hebrew gershayim ״ and geresh ׳ characters, never straight ASCII quotes or apostrophes.");
@@ -286,7 +301,6 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         ["properties"] = new JsonObject
         {
             ["focusKeyword"] = new JsonObject { ["type"] = "string" },
-            ["seoTitle"] = new JsonObject { ["type"] = "string" },
             ["metaDescription"] = new JsonObject { ["type"] = "string" },
             ["imageAltTexts"] = new JsonObject
             {
@@ -294,7 +308,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 ["items"] = new JsonObject { ["type"] = "string" },
             },
         },
-        ["required"] = new JsonArray { "focusKeyword", "seoTitle", "metaDescription", "imageAltTexts" },
+        ["required"] = new JsonArray { "focusKeyword", "metaDescription", "imageAltTexts" },
     };
 
     /// <summary>Checks the per-photo alt texts: one per photo, none empty, none over the limit.</summary>

@@ -85,8 +85,9 @@ public sealed class ArticlePublisher(
             {
                 SeoFields seo = await manualSeoTask;
                 article.FocusKeyword = seo.FocusKeyword;
-                article.SeoTitle = seo.SeoTitle;
                 article.MetaDescription = seo.MetaDescription;
+                // Title and SeoTitle are deliberately left untouched here: they're pinned to
+                // the operator's own title in BuildManualArticle and never rewritten by AI.
 
                 // Placements are one per upload, in upload order, so the index lines up with the photo.
                 foreach (ImagePlacement placement in article.ImagePlacements)
@@ -307,23 +308,27 @@ public sealed class ArticlePublisher(
     private static GeneratedArticle BuildManualArticle(PublishRequest request)
     {
         List<ArticleBlock> blocks = SplitIntoParagraphBlocks(request.RawText);
+        string title = request.Title!.Trim();
 
         var article = new GeneratedArticle
         {
-            Title = request.Title!.Trim(),
+            Title = title,
             Subtitle = request.Subtitle!.Trim(),
             Blocks = blocks,
             ImagePlacements = BuildEvenImagePlacements(request.Images.Count, blocks.Count),
             FocusKeyword = "",
-            SeoTitle = request.Title.Trim(),
+            SeoTitle = title,
             MetaDescription = request.Subtitle.Trim(),
             Tags = [],
         };
 
-        // Same Hebrew/ASCII sweep and title length cap the AI path gets -
-        // operator-typed text is just as capable of carrying a stray
-        // character or an over-length title as generated text is.
+        // Same Hebrew/ASCII sweep the AI path gets, for the subtitle and body - but
+        // never for Title/SeoTitle: the operator's title is published exactly as
+        // typed, with no sweep and no length cap, and the SEO title is simply that
+        // same title, so both are restored verbatim right after the sweep below.
         TextSanitizer.Clean(article);
+        article.Title = title;
+        article.SeoTitle = title;
         return article;
     }
 
