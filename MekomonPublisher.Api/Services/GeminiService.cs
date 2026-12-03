@@ -46,11 +46,10 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         }
 
         string? lastError = null;
-        string? lastSeoError = null;
+        GeneratedArticle? lastArticle = null;
 
         for (var attempt = 1; attempt <= 2; attempt++)
         {
-            lastSeoError = null;
             string prompt = BuildPrompt(rawText, categoryName, imageCount, lastError);
             string responseText = await CallGeminiAsync(prompt, ct);
 
@@ -64,9 +63,10 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 }
 
                 TextSanitizer.Clean(article);
+                lastArticle = article;
 
                 // Same Yoast rules as the manual path: an AI article whose SEO fields
-                // would show red is retried, not published.
+                // would show red is retried first, to try for a better result.
                 string firstSentenceSource = article.Blocks.Count > 0 ? (article.Blocks[0].Html ?? "") : rawText;
                 string? seoProblem = SeoProblem(article.FocusKeyword, article.SeoTitle, article.MetaDescription, firstSentenceSource)
                     ?? ReadabilityProblem(article);
@@ -79,7 +79,6 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 if (seoProblem is not null)
                 {
                     lastError = seoProblem;
-                    lastSeoError = seoProblem;
                     continue;
                 }
 
@@ -91,9 +90,13 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             }
         }
 
-        if (lastSeoError is not null)
+        // Yoast's checklist is a quality bar, not a publish gate: a fully-formed
+        // article that still wouldn't show all-green after a retry (keyword
+        // reuse, readability, length) is published anyway with whatever SEO
+        // fields the last attempt produced, rather than blocking the operator.
+        if (lastArticle is not null)
         {
-            throw new PublishFailure(PublishCodes.SeoFailed, lastSeoError);
+            return lastArticle;
         }
 
         throw new PublishFailure(PublishCodes.ArticleInvalid, $"Gemini returned an unusable response after 2 attempts: {lastError}");
@@ -102,7 +105,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     /// <summary>
     /// Writes the Yoast fields for an article whose text the operator typed
     /// as-is (manual mode). A result that would show red on Yoast's keyphrase
-    /// checks is retried, not published, the same as a bad article is.
+    /// checks is retried once for a better result, but is still used, not
+    /// thrown away, if the retry doesn't fully pass either - see GenerateAsync.
     /// </summary>
     public async Task<SeoFields> GenerateSeoAsync(
         string title,
@@ -118,6 +122,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         }
 
         string? lastError = null;
+        SeoFields? lastSeo = null;
 
         for (var attempt = 1; attempt <= 2; attempt++)
         {
@@ -146,6 +151,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             seo.ImageAltTexts = seo.ImageAltTexts
                 .Select(alt => (TextSanitizer.Clean(alt) ?? "").Trim())
                 .ToList();
+            lastSeo = seo;
 
             // The title itself (and so the SEO title, which is just this same title) is never
             // rewritten in manual mode - checked here against the operator's own text, not
@@ -163,6 +169,14 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             {
                 return seo;
             }
+        }
+
+        // Same rule as GenerateAsync: Yoast's checklist is a quality bar, not a
+        // publish gate. Whatever SEO fields the last attempt produced are used
+        // as-is rather than blocking the operator from publishing at all.
+        if (lastSeo is not null)
+        {
+            return lastSeo;
         }
 
         throw new PublishFailure(PublishCodes.SeoFailed, lastError ?? "No usable SEO result.");

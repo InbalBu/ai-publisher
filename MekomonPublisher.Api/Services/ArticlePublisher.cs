@@ -89,10 +89,15 @@ public sealed class ArticlePublisher(
                 // Title and SeoTitle are deliberately left untouched here: they're pinned to
                 // the operator's own title in BuildManualArticle and never rewritten by AI.
 
-                // Placements are one per upload, in upload order, so the index lines up with the photo.
+                // Placements are one per upload, in upload order, so the index lines up with
+                // the photo. Indexed defensively: a best-effort SEO result (one that still
+                // published despite not passing every Yoast check) may have fewer entries
+                // than photos, and a missing alt text should never crash the publish.
                 foreach (ImagePlacement placement in article.ImagePlacements)
                 {
-                    placement.AltText = seo.ImageAltTexts[placement.ImageIndex];
+                    placement.AltText = placement.ImageIndex < seo.ImageAltTexts.Count
+                        ? seo.ImageAltTexts[placement.ImageIndex]
+                        : "";
                 }
             }
 
