@@ -131,6 +131,59 @@ public sealed class WordPressClient(HttpClient http)
         return null;
     }
 
+    /// <summary>
+    /// Whether some other article on the site already uses this exact focus
+    /// keyword (via the wp-bridge mu-plugin's custom route, since Yoast's own
+    /// meta is not otherwise queryable by value over the REST API). A bridge
+    /// outage or network failure is treated as "not taken" rather than
+    /// blocking the whole publish over a check it could not run.
+    /// </summary>
+    public async Task<bool> FocusKeywordExistsAsync(string focusKeyword, CancellationToken ct)
+    {
+        try
+        {
+            HttpResponseMessage response = await http.GetAsync(
+                $"wp-json/mekomon/v1/focuskw-exists?kw={Uri.EscapeDataString(focusKeyword)}", ct);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            FocusKeywordCheckResult? result = await response.Content.ReadFromJsonAsync<FocusKeywordCheckResult>(cancellationToken: ct);
+            return result?.Exists ?? false;
+        }
+        catch (Exception) when (ct.IsCancellationRequested is false)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The most recent other post in this category, for the internal link
+    /// Yoast wants on every article. Null when the category has no posts yet
+    /// or the lookup fails, so the caller can fall back to the category
+    /// archive page instead.
+    /// </summary>
+    public async Task<WpPostSummary?> FindRelatedPostAsync(int categoryId, CancellationToken ct)
+    {
+        try
+        {
+            List<WpPostSummary>? posts = await http.GetFromJsonAsync<List<WpPostSummary>>(
+                $"wp-json/wp/v2/posts?categories={categoryId}&per_page=5&orderby=date&_fields=id,link,title", ct);
+
+            return posts?.FirstOrDefault();
+        }
+        catch (Exception) when (ct.IsCancellationRequested is false)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The category archive page, used as the internal-link fallback when a category has no other post yet. Same "?query" permalink trick as <see cref="CreatePostAsync"/>, which works regardless of the site's permalink structure.</summary>
+    public string BuildCategoryArchiveUrl(int categoryId) =>
+        new Uri(http.BaseAddress!, $"?cat={categoryId}").ToString();
+
     public async Task<WpPost> CreatePostAsync(CreatePostBody body, CancellationToken ct)
     {
         HttpResponseMessage response = await http.PostAsJsonAsync("wp-json/wp/v2/posts", body, ct);

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using MekomonPublisher.Api.Config;
 using MekomonPublisher.Api.Models;
 
 namespace MekomonPublisher.Api.Services;
@@ -30,6 +31,9 @@ public static class GutenbergBuilder
 
     public sealed record VideoInfo(int MediaId, string Url, string? Caption);
 
+    /// <summary>The Yoast-required internal link: a related article (same category) or, failing that, the category archive page.</summary>
+    public sealed record RelatedLink(string Url, string AnchorText);
+
     private abstract record SequenceItem;
     private sealed record TextItem(string Html) : SequenceItem;
     private sealed record ImageItem(ImageInfo Image) : SequenceItem;
@@ -38,7 +42,12 @@ public static class GutenbergBuilder
     /// Videos get no AI placement, unlike images: they are appended after the
     /// body, in upload order, right before the trailing blank spacer paragraphs.
     /// </summary>
-    public static string Build(GeneratedArticle article, IReadOnlyList<ImageInfo> images, IReadOnlyList<VideoInfo>? videos = null)
+    public static string Build(
+        GeneratedArticle article,
+        IReadOnlyList<ImageInfo> images,
+        IReadOnlyList<VideoInfo>? videos = null,
+        RelatedLink? relatedLink = null,
+        ArticleFormat.OutboundReference? outboundLink = null)
     {
         List<SequenceItem> items = [new TextItem(ParagraphBlock(""))];
 
@@ -69,6 +78,11 @@ public static class GutenbergBuilder
         if (imagesBySlot.TryGetValue(article.Blocks.Count, out List<int>? atEnd))
         {
             items.AddRange(atEnd.Select(imageIndex => new ImageItem(images[imageIndex])));
+        }
+
+        if (relatedLink is not null || outboundLink is not null)
+        {
+            items.Add(new TextItem(FurtherReadingBlock(relatedLink, outboundLink)));
         }
 
         foreach (VideoInfo video in videos ?? [])
@@ -223,6 +237,38 @@ public static class GutenbergBuilder
 
         sb.Append("</figure>\n<!-- /wp:image -->\n");
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Yoast's internal and outbound link rules, satisfied together in one
+    /// short paragraph: a related article (or the category archive) for the
+    /// internal link, and an official body's site for the outbound link.
+    /// Either half is omitted if its link wasn't supplied.
+    /// </summary>
+    private static string FurtherReadingBlock(RelatedLink? relatedLink, ArticleFormat.OutboundReference? outboundLink)
+    {
+        var sb = new StringBuilder();
+
+        if (relatedLink is not null)
+        {
+            string href = WebUtility.HtmlEncode(relatedLink.Url);
+            string anchorText = WebUtility.HtmlEncode(relatedLink.AnchorText);
+            sb.Append($"לקריאה נוספת בנושא: <a href=\"{href}\" rel=\"noopener\">{anchorText}</a>.");
+        }
+
+        if (outboundLink is not null)
+        {
+            if (sb.Length > 0)
+            {
+                sb.Append(' ');
+            }
+
+            string href = WebUtility.HtmlEncode(outboundLink.Url);
+            string anchorText = WebUtility.HtmlEncode(outboundLink.Name);
+            sb.Append($"למידע רשמי בנושא, ניתן לפנות ל<a href=\"{href}\" target=\"_blank\" rel=\"noopener noreferrer\">{anchorText}</a>.");
+        }
+
+        return ParagraphBlock(sb.ToString());
     }
 
     private static string VideoBlock(VideoInfo video)

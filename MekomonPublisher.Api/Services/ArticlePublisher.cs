@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Net;
 using MekomonPublisher.Api.Config;
 using MekomonPublisher.Api.Data;
 using MekomonPublisher.Api.Models;
@@ -72,6 +73,11 @@ public sealed class ArticlePublisher(
                 .Select(video => UploadVideoAsync(video, uploadedMediaIds, ct))
                 .ToArray();
 
+            // Yoast's internal-link rule: a related article in the same category, or the
+            // category archive page when there isn't one yet. Started here so it overlaps
+            // the uploads/generation above instead of adding its own latency afterward.
+            Task<WpPostSummary?> relatedPostTask = wordPress.FindRelatedPostAsync(request.CategoryId, ct);
+
             await Task.WhenAll([.. bodyUploadTasks, featuredUploadTask, .. videoUploadTasks]);
             GeneratedArticle article = await generationTask;
 
@@ -94,12 +100,28 @@ public sealed class ArticlePublisher(
             bodyImages = MergeAltText(bodyImages, article.ImagePlacements);
 
             GutenbergBuilder.VideoInfo[] videos = videoUploadTasks.Select(t => t.Result).ToArray();
-            string content = GutenbergBuilder.Build(article, bodyImages, videos);
+            WpPostSummary? relatedPost = await relatedPostTask;
+            string categoryArchiveUrl = wordPress.BuildCategoryArchiveUrl(request.CategoryId);
+            GutenbergBuilder.RelatedLink relatedLink = BuildRelatedLink(relatedPost, categoryArchiveUrl, categoryName, article.FocusKeyword);
+            ArticleFormat.OutboundReference outboundLink = ArticleFormat.OutboundLinksByCategory
+                .GetValueOrDefault(request.CategoryId, ArticleFormat.DefaultOutboundLink);
+            string content = GutenbergBuilder.Build(article, bodyImages, videos, relatedLink, outboundLink);
 
             IReadOnlyList<int> topicalTagIds = await wordPress.ResolveOrCreateTagIdsAsync(article.Tags, ct);
             int[] allTagIds = ArticleFormat.BoilerplateTagIds.Concat(topicalTagIds).Distinct().ToArray();
 
             WpMedia featuredMedia = await featuredUploadTask;
+
+            // Yoast's image rule: the keyphrase must be in the main (featured) image's alt
+            // text. The featured image is its own, separately-cropped media upload, distinct
+            // from the same photo's body copy, so it needs its own alt text set here - it
+            // otherwise gets none at all.
+            string featuredBaseAlt = article.ImagePlacements
+                .FirstOrDefault(p => p.ImageIndex == request.FeaturedImageIndex)?.AltText ?? "";
+            string featuredAltText = string.IsNullOrWhiteSpace(featuredBaseAlt)
+                ? article.FocusKeyword
+                : $"{article.FocusKeyword} - {featuredBaseAlt}";
+            await wordPress.SetMediaMetadataAsync(featuredMedia.Id, featuredAltText, null, ct);
 
             WpPost post = await wordPress.CreatePostAsync(new CreatePostBody
             {
@@ -248,6 +270,30 @@ public sealed class ArticlePublisher(
         ArticleFormat.VideoContentTypesByExtension.TryGetValue(Path.GetExtension(fileName), out string? contentType)
             ? contentType
             : null;
+
+    /// <summary>
+    /// Yoast requires the internal link's anchor text not be the keyphrase
+    /// itself, so a related post's own title is used (almost never equal to
+    /// the one- or two-word focus keyword); the rare coincidence, and the
+    /// category-archive fallback when the category has no other post yet,
+    /// both fall back to a neutral phrase instead.
+    /// </summary>
+    private static GutenbergBuilder.RelatedLink BuildRelatedLink(
+        WpPostSummary? relatedPost, string categoryArchiveUrl, string categoryName, string focusKeyword)
+    {
+        if (relatedPost is null)
+        {
+            return new GutenbergBuilder.RelatedLink(categoryArchiveUrl, $"כתבות נוספות ב{categoryName}");
+        }
+
+        string anchorText = WebUtility.HtmlDecode(relatedPost.Title.Rendered).Trim();
+        if (anchorText.Length == 0 || string.Equals(anchorText, focusKeyword, StringComparison.OrdinalIgnoreCase))
+        {
+            anchorText = $"כתבות נוספות ב{categoryName}";
+        }
+
+        return new GutenbergBuilder.RelatedLink(relatedPost.Link, anchorText);
+    }
 
     /// <summary>
     /// The no-AI equivalent of <see cref="GeminiService.GenerateAsync"/>: builds

@@ -1,6 +1,8 @@
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using MekomonPublisher.Api.Config;
 using MekomonPublisher.Api.Models;
 using Microsoft.Extensions.Options;
@@ -12,7 +14,7 @@ namespace MekomonPublisher.Api.Services;
 /// structured output mode. Returns typed blocks, never HTML: see the
 /// remarks on <see cref="GutenbergBuilder"/> for why.
 /// </summary>
-public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> options)
+public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> options, WordPressClient wordPress)
 {
     private readonly GeminiOptions _options = options.Value;
 
@@ -23,6 +25,10 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     private const int MetaDescriptionMinLength = 120;
     private const int MetaDescriptionMaxLength = 155;
     private const int AltTextMaxLength = 125;
+
+    /// <summary>Yoast's readability thresholds, checked in AI mode only (manual mode's body is the operator's own text, never rewritten).</summary>
+    private const int MinBodyWords = 300;
+    private const int MaxParagraphWords = 150;
 
     public async Task<GeneratedArticle> GenerateAsync(
         string rawText, string categoryName, int imageCount, CancellationToken ct)
@@ -61,7 +67,15 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
                 // Same Yoast rules as the manual path: an AI article whose SEO fields
                 // would show red is retried, not published.
-                string? seoProblem = SeoProblem(article.FocusKeyword, article.SeoTitle, article.MetaDescription, rawText);
+                string firstSentenceSource = article.Blocks.Count > 0 ? (article.Blocks[0].Html ?? "") : rawText;
+                string? seoProblem = SeoProblem(article.FocusKeyword, article.SeoTitle, article.MetaDescription, firstSentenceSource)
+                    ?? ReadabilityProblem(article);
+
+                if (seoProblem is null && await wordPress.FocusKeywordExistsAsync(article.FocusKeyword, ct))
+                {
+                    seoProblem = $"focusKeyword '{article.FocusKeyword}' is already the focus keyword of another article on the site. Choose a different, more specific version.";
+                }
+
                 if (seoProblem is not null)
                 {
                     lastError = seoProblem;
@@ -136,6 +150,12 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
             lastError = SeoProblem(seo.FocusKeyword, seo.SeoTitle, seo.MetaDescription, rawText)
                 ?? AltTextProblem(seo.ImageAltTexts, images.Count);
+
+            if (lastError is null && await wordPress.FocusKeywordExistsAsync(seo.FocusKeyword, ct))
+            {
+                lastError = $"focusKeyword '{seo.FocusKeyword}' is already the focus keyword of another article on the site. Choose a different, more specific version.";
+            }
+
             if (lastError is null)
             {
                 return seo;
@@ -148,17 +168,22 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
     /// <summary>
     /// Returns why these SEO fields would show red in Yoast's keyphrase checks,
     /// or null when they pass. The same rules apply in both modes.
+    /// <paramref name="bodyOpening"/> is the raw/HTML text the article's body
+    /// actually opens with (the first block in AI mode, the raw text itself in
+    /// manual mode), since Yoast's keyphrase check is specifically about the
+    /// very first sentence, not the article at large.
     /// </summary>
-    private static string? SeoProblem(string focusKeyword, string seoTitle, string metaDescription, string rawText)
+    private static string? SeoProblem(string focusKeyword, string seoTitle, string metaDescription, string bodyOpening)
     {
         if (focusKeyword.Length == 0)
         {
             return "focusKeyword is empty.";
         }
 
-        if (!rawText.Contains(focusKeyword, StringComparison.OrdinalIgnoreCase))
+        string firstSentence = GetFirstSentence(bodyOpening);
+        if (!firstSentence.Contains(focusKeyword, StringComparison.OrdinalIgnoreCase))
         {
-            return $"focusKeyword '{focusKeyword}' does not appear in the article text.";
+            return $"focusKeyword '{focusKeyword}' does not appear in the article's first sentence ('{firstSentence}').";
         }
 
         if (seoTitle.Length == 0 || seoTitle.Length > SeoTitleMaxLength)
@@ -184,6 +209,48 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         return null;
     }
 
+    /// <summary>Plain text (HTML stripped) up to and including the first sentence-ending punctuation, or the whole text if there is none.</summary>
+    private static string GetFirstSentence(string text)
+    {
+        string plain = StripHtml(text);
+        int end = plain.IndexOfAny(['.', '!', '?']);
+        return end >= 0 ? plain[..(end + 1)] : plain;
+    }
+
+    private static string StripHtml(string html) =>
+        WebUtility.HtmlDecode(Regex.Replace(html, "<[^>]+>", " ")).Trim();
+
+    /// <summary>
+    /// Yoast's readability checks that are mechanically verifiable: a minimum
+    /// body length and a per-paragraph length cap. Sentence-length ratio,
+    /// active voice, and transition words are asked for in the prompt instead -
+    /// checking those reliably would need real NLP, not a cheap word count.
+    /// </summary>
+    private static string? ReadabilityProblem(GeneratedArticle article)
+    {
+        var wordCount = 0;
+
+        foreach (ArticleBlock block in article.Blocks)
+        {
+            string text = StripHtml(block.Html ?? string.Join(" ", block.Items ?? []));
+            int blockWords = text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length;
+
+            if (blockWords > MaxParagraphWords)
+            {
+                return $"A paragraph is {blockWords} words, Yoast's readability check wants paragraphs under {MaxParagraphWords} words.";
+            }
+
+            wordCount += blockWords;
+        }
+
+        if (wordCount < MinBodyWords)
+        {
+            return $"The article body is {wordCount} words, Yoast requires at least {MinBodyWords}.";
+        }
+
+        return null;
+    }
+
     private static string BuildSeoPrompt(
         string title, string subtitle, string rawText, int imageCount, string categoryName, string? repairNote)
     {
@@ -191,7 +258,7 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
 
         sb.AppendLine("You are the SEO editor for מקומון ראשון, a Hebrew local news site. Write the SEO fields for the article below and return ONLY the JSON described by the response schema, nothing else.");
         sb.AppendLine();
-        sb.AppendLine("- focusKeyword: the one or two words naming the central person, business, or topic. It must appear word for word in the article text below.");
+        sb.AppendLine("- focusKeyword: the one or two words naming the central person, business, or topic. It MUST appear word for word in the very first sentence of the article text below (the text itself will not be rewritten, so pick a focusKeyword that genuinely appears there). It also must not already be the focus keyword of another article already published on the site; if it plausibly could be, make it more specific (e.g. a full name instead of a role, or add the location/context) so it stays unique to this article.");
         sb.AppendLine($"- seoTitle: at most {SeoTitleMaxLength} characters. It MUST begin with focusKeyword exactly as written. Do not repeat the site name.");
         sb.AppendLine($"- metaDescription: a genuine summary of {MetaDescriptionMinLength} to {MetaDescriptionMaxLength} characters, not the title repeated. It MUST contain focusKeyword.");
         sb.AppendLine($"- imageAltTexts: exactly {imageCount} entries, one per attached photo, in the order the photos are attached. Each is a short Hebrew description of what that photo actually shows, at most {AltTextMaxLength} characters. It is a neutral description, not a caption or a photo credit, and it never invents people or places that are not visible.");
@@ -468,7 +535,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         sb.AppendLine("- If the raw text below contains a URL (http:// or https://), keep that exact URL verbatim in the rewritten body, in the same sentence/context it appeared in - never drop it, paraphrase it away, or shorten it. Do not wrap it in an <a> tag yourself; that is handled automatically afterward from the plain URL text.");
         sb.AppendLine("- 'metaDescription' is a genuine summary of 120 to 155 characters, not the title repeated.");
         sb.AppendLine("- 'seoTitle' is at most 66 characters and does not repeat the site name.");
-        sb.AppendLine("- 'focusKeyword' is the one or two words naming the central person, business, or topic.");
+        sb.AppendLine("- 'focusKeyword' is the one or two words naming the central person, business, or topic. It MUST appear, word for word, in the very first sentence of the first body block (the lead paragraph), not just somewhere in the article. It must also not already be the focus keyword of another article already published on the site; if it plausibly could be, make it more specific so it stays unique to this article.");
+        sb.AppendLine("- Yoast readability, required on every article: the body is at least 300 words in total. No more than 1 in 4 sentences may be longer than 20 words - keep most sentences short and direct. Prefer active voice (e.g. 'העירייה פתחה...') over passive voice (e.g. 'נפתח על ידי העירייה...'). No single paragraph block exceeds 150 words. Use transition words between paragraphs where natural (e.g. בנוסף, עם זאת, לכן, יחד עם זאת, כתוצאה מכך).");
         sb.AppendLine("- 'tags' is 1 to 2 topical tags naming the central entity. Do not include generic site or location tags; those are added automatically.");
         sb.AppendLine($"- The article will include exactly {imageCount} image(s), indexed 0 to {imageCount - 1} in upload order. Provide one 'imagePlacements' entry per image with a descriptive Hebrew 'altText' (a neutral description of what the image shows, not a caption or credit). Images 0 and 1 are always placed automatically as the lead and second image, so their 'afterBlockIndex' is ignored, but still give them alt text. For images with index 2 or higher, set 'afterBlockIndex' to place them naturally within the body (0 means right after the deck, before any block).");
         sb.AppendLine("- Do not invent photo captions or photographer credits anywhere. You have no way of knowing who took a photo; any operator-supplied credit is added separately, outside this generation step.");

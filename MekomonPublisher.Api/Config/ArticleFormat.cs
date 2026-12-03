@@ -32,6 +32,32 @@ public static class ArticleFormat
     /// <summary>Tag IDs attached to every article: branding boilerplate.</summary>
     public static readonly int[] BoilerplateTagIds = [57, 73, 50, 62, 91, 88, 553];
 
+    /// <summary>An official body or source site, for the Yoast-required outbound link on every article.</summary>
+    public sealed record OutboundReference(string Name, string Url);
+
+    /// <summary>
+    /// Used for any category with no more specific entry below. The
+    /// municipality is relevant to every article on a local news site, so it
+    /// is always a legitimate official outbound link regardless of topic.
+    /// </summary>
+    public static readonly OutboundReference DefaultOutboundLink =
+        new("עיריית ראשון לציון", "https://www.rishonlezion.muni.il/");
+
+    /// <summary>
+    /// Category id -> the official body most relevant to that category's
+    /// topic. Verified live where the site allows automated fetches; the
+    /// gov.il/chamber.org.il pages below block them (403), so their addresses
+    /// come from the government portal's own search results rather than a
+    /// direct fetch - worth a manual click-through before this ships.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<int, OutboundReference> OutboundLinksByCategory = new Dictionary<int, OutboundReference>
+    {
+        [8876] = new("משטרת ישראל", "https://www.gov.il/he/service/public-inquiries-police"), // פלילים
+        [8874] = new("משרד התחבורה והבטיחות בדרכים", "https://www.gov.il/he/departments/units/ministry_of_transport_traffic_authority"), // תחבורה
+        [45] = new("איגוד לשכות המסחר בישראל", "https://www.chamber.org.il/"), // עסקים בראשון
+        [49] = new("רשות המסים - מיסוי מקרקעין", "https://www.gov.il/he/service/real_estate_information"), // נדלן
+    };
+
     public const int SeoTitleMaxChars = 66;
     public const int MetaDescriptionMinChars = 120;
     public const int MetaDescriptionMaxChars = 155;

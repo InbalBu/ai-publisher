@@ -36,6 +36,32 @@ public sealed class WpPost
     public string Status { get; set; } = "";
 }
 
+/// <summary>Just enough of a post to use as an internal-link target.</summary>
+public sealed class WpPostSummary
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+
+    [JsonPropertyName("link")]
+    public string Link { get; set; } = "";
+
+    [JsonPropertyName("title")]
+    public WpRenderedField Title { get; set; } = new();
+}
+
+public sealed class WpRenderedField
+{
+    [JsonPropertyName("rendered")]
+    public string Rendered { get; set; } = "";
+}
+
+/// <summary>Response shape of the wp-bridge mu-plugin's custom focuskw-exists route.</summary>
+public sealed class FocusKeywordCheckResult
+{
+    [JsonPropertyName("exists")]
+    public bool Exists { get; set; }
+}
+
 /// <summary>Body for POST /wp/v2/posts. Yoast keys require the wp-bridge mu-plugin, see /wp-bridge.</summary>
 public sealed class CreatePostBody
 {
