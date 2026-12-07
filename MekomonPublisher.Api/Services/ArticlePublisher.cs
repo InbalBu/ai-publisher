@@ -20,12 +20,13 @@ public sealed class ArticlePublisher(
     ILogger<ArticlePublisher> logger)
 {
     /// <summary>
-    /// Hard cap on raw article text, in characters. Generation time grows with
+    /// Hard cap on raw article text, in plain-text characters (markup from the
+    /// rich-text editor doesn't count against it). Generation time grows with
     /// the length of the text, and a long enough article runs past the Gemini
     /// timeout, so the cap is enforced here and mirrored in the frontend
     /// (web/src/App.tsx MAX_RAW_TEXT_LENGTH) - keep the two values equal.
     /// </summary>
-    public const int MaxRawTextLength = 6000;
+    public const int MaxRawTextLength = 10_000;
 
     public async Task<PublishResult> PublishAsync(PublishRequest request, CancellationToken ct)
     {
@@ -34,7 +35,11 @@ public sealed class ArticlePublisher(
 
         try
         {
-            Validate(request);
+            // The rich-text editor's HTML is the source of truth for the published
+            // body (manual mode) but Gemini - both here and in the SEO-only call
+            // below - always reads the operator's plain words, never markup.
+            string plainRawText = RichTextParser.ToPlainText(request.RawText);
+            Validate(request, plainRawText);
             string categoryName = ArticleFormat.Categories[request.CategoryId];
 
             // Started together, not sequentially: image encoding and upload do not
@@ -44,7 +49,7 @@ public sealed class ArticlePublisher(
             // shape stays a Task so every line below - image alt text merging,
             // GutenbergBuilder.Build, tag resolution - is identical either way.
             Task<GeneratedArticle> generationTask = request.UseAi
-                ? gemini.GenerateAsync(request.RawText, categoryName, request.Images.Count, ct)
+                ? gemini.GenerateAsync(plainRawText, categoryName, request.Images.Count, ct)
                 : Task.FromResult(BuildManualArticle(request));
 
             // Manual mode publishes the operator's text as typed, but the Yoast
@@ -59,7 +64,7 @@ public sealed class ArticlePublisher(
                     .ToArray();
 
                 manualSeoTask = gemini.GenerateSeoAsync(
-                    request.Title!, request.Subtitle!, request.RawText, altTextImages, categoryName, ct);
+                    request.Title!, request.Subtitle!, plainRawText, altTextImages, categoryName, ct);
             }
 
             Task<GutenbergBuilder.ImageInfo>[] bodyUploadTasks = request.Images
@@ -203,19 +208,19 @@ public sealed class ArticlePublisher(
         }
     }
 
-    private static void Validate(PublishRequest request)
+    private static void Validate(PublishRequest request, string plainRawText)
     {
-        if (string.IsNullOrWhiteSpace(request.RawText) || request.RawText.Length < 50)
+        if (plainRawText.Length < 50)
         {
-            throw new PublishFailure(PublishCodes.TextShort, $"RawText length {request.RawText.Length}.");
+            throw new PublishFailure(PublishCodes.TextShort, $"RawText length {plainRawText.Length}.");
         }
 
-        if (request.RawText.Length > MaxRawTextLength)
+        if (plainRawText.Length > MaxRawTextLength)
         {
             throw new PublishFailure(
                 PublishCodes.TextLong,
-                $"RawText length {request.RawText.Length}, limit {MaxRawTextLength}.",
-                $"הטקסט ארוך מדי: {request.RawText.Length} תווים, המקסימום הוא {MaxRawTextLength:N0}. קצרו את הטקסט ונסו שוב.");
+                $"RawText length {plainRawText.Length}, limit {MaxRawTextLength}.",
+                $"הטקסט ארוך מדי: {plainRawText.Length} תווים, המקסימום הוא {MaxRawTextLength:N0}. קצרו את הטקסט ונסו שוב.");
         }
 
         if (!ArticleFormat.Categories.ContainsKey(request.CategoryId))
@@ -312,7 +317,7 @@ public sealed class ArticlePublisher(
     /// </summary>
     private static GeneratedArticle BuildManualArticle(PublishRequest request)
     {
-        List<ArticleBlock> blocks = SplitIntoParagraphBlocks(request.RawText);
+        List<ArticleBlock> blocks = RichTextParser.ToBlocks(request.RawText);
         string title = request.Title!.Trim();
 
         var article = new GeneratedArticle
@@ -335,30 +340,6 @@ public sealed class ArticlePublisher(
         article.Title = title;
         article.SeoTitle = title;
         return article;
-    }
-
-    /// <summary>
-    /// Splits on blank lines first (the normal case for pasted, already-
-    /// paragraphed text); falls back to single line breaks when the raw text
-    /// has none, so a wall of single-newline-separated lines still becomes
-    /// multiple blocks instead of one giant paragraph.
-    /// </summary>
-    private static List<ArticleBlock> SplitIntoParagraphBlocks(string rawText)
-    {
-        string[] paragraphs = System.Text.RegularExpressions.Regex.Split(rawText.Trim(), @"\r?\n\s*\r?\n")
-            .Select(p => p.Trim())
-            .Where(p => p.Length > 0)
-            .ToArray();
-
-        if (paragraphs.Length <= 1)
-        {
-            paragraphs = rawText.Split('\n')
-                .Select(p => p.Trim())
-                .Where(p => p.Length > 0)
-                .ToArray();
-        }
-
-        return paragraphs.Select(p => new ArticleBlock { Type = "paragraph", Html = p }).ToList();
     }
 
     /// <summary>

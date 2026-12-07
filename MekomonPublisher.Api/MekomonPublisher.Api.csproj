@@ -9,6 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="AngleSharp" Version="1.11.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.11" />
     <PackageReference Include="SixLabors.ImageSharp" Version="3.1.11" />
     <!-- PasswordHasher<T> only; not pulling in full ASP.NET Core Identity or its EF store. -->

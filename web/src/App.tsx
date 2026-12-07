@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { DragEvent } from 'react'
 import {
   Alert,
@@ -24,6 +24,8 @@ import { PublishError, checkSession, fetchCategories, logout, publishArticle } f
 import type { Category, PublishResult } from './api'
 import { clearDraft, loadDraft, saveDraft } from './draftStore'
 import LoginPage from './LoginPage'
+import RichTextEditor from './RichTextEditor'
+import type { RichTextEditorHandle } from './RichTextEditor'
 
 interface ImageEntry {
   file: File
@@ -41,7 +43,7 @@ interface VideoEntry {
 
 const MIN_RAW_TEXT_LENGTH = 50
 /** Must match ArticlePublisher.MaxRawTextLength on the server. */
-const MAX_RAW_TEXT_LENGTH = 6000
+const MAX_RAW_TEXT_LENGTH = 10_000
 /** Yoast's recommended minimum for an article body. Below it the form warns, but does not block. */
 const MIN_WORD_COUNT = 300
 /** Must match ArticleFormat.MaxVideos / VideoMaxBytes on the server. */
@@ -80,6 +82,9 @@ function App() {
   const [session, setSession] = useState<{ username: string } | null | undefined>(undefined)
   const [categories, setCategories] = useState<Category[]>([])
   const [rawText, setRawText] = useState('')
+  /** Plain-text projection of rawText (markup stripped), used only for the live word/character counts - must mirror what the server actually validates against. */
+  const [rawPlainText, setRawPlainText] = useState('')
+  const rteRef = useRef<RichTextEditorHandle>(null)
   const [useAi, setUseAi] = useState(true)
   const [title, setTitle] = useState('')
   const [subtitle, setSubtitle] = useState('')
@@ -108,7 +113,9 @@ function App() {
   useEffect(() => {
     loadDraft().then((draft) => {
       if (draft) {
-        setRawText(draft.rawText)
+        // Goes through the editor itself (onChange then fills in rawText/rawPlainText),
+        // not setRawText directly, so the editor's own content always matches what's submitted.
+        rteRef.current?.setContent(draft.rawText)
         setUseAi(draft.useAi)
         setTitle(draft.title)
         setSubtitle(draft.subtitle)
@@ -227,11 +234,11 @@ function App() {
     })
   }
 
-  const wordCount = countWords(rawText)
+  const wordCount = countWords(rawPlainText)
 
   const canSubmit =
-    rawText.trim().length >= MIN_RAW_TEXT_LENGTH &&
-    rawText.length <= MAX_RAW_TEXT_LENGTH &&
+    rawPlainText.trim().length >= MIN_RAW_TEXT_LENGTH &&
+    rawPlainText.length <= MAX_RAW_TEXT_LENGTH &&
     categoryId !== '' &&
     images.length > 0 &&
     submitting === null &&
@@ -240,7 +247,7 @@ function App() {
   function resetForm() {
     images.forEach((image) => URL.revokeObjectURL(image.previewUrl))
     videos.forEach((video) => URL.revokeObjectURL(video.previewUrl))
-    setRawText('')
+    rteRef.current?.setContent('')
     setUseAi(true)
     setTitle('')
     setSubtitle('')
@@ -346,29 +353,28 @@ function App() {
           <Stack spacing={3.5}>
             <Box>
               <SectionLabel>טקסט הכתבה</SectionLabel>
-              <TextField
+              <RichTextEditor
+                ref={rteRef}
                 placeholder="הדביקו כאן את הטקסט הגולמי של הכתבה..."
-                multiline
-                minRows={8}
-                value={rawText}
-                onChange={(e) => setRawText(e.target.value)}
-                fullWidth
-                // Hard stop: typing and pasting both get cut at the limit, so the text can never go over.
-                slotProps={{ htmlInput: { maxLength: MAX_RAW_TEXT_LENGTH } }}
+                maxLength={MAX_RAW_TEXT_LENGTH}
+                onChange={(html, plainText) => {
+                  setRawText(html)
+                  setRawPlainText(plainText)
+                }}
               />
               <Stack direction="row" sx={{ mt: 0.5, justifyContent: 'space-between' }}>
                 <Typography variant="caption" color="text.secondary">
-                  {rawText.trim().length < MIN_RAW_TEXT_LENGTH
+                  {rawPlainText.trim().length < MIN_RAW_TEXT_LENGTH
                     ? `לפחות ${MIN_RAW_TEXT_LENGTH} תווים`
-                    : rawText.length >= MAX_RAW_TEXT_LENGTH
+                    : rawPlainText.length >= MAX_RAW_TEXT_LENGTH
                       ? 'הגעתם למגבלת התווים, הטקסט לא יכול להיות ארוך מזה'
                       : ''}
                 </Typography>
                 <Typography
                   variant="caption"
-                  color={rawText.length >= MAX_RAW_TEXT_LENGTH ? 'error.main' : 'text.secondary'}
+                  color={rawPlainText.length >= MAX_RAW_TEXT_LENGTH ? 'error.main' : 'text.secondary'}
                 >
-                  {rawText.length} / {MAX_RAW_TEXT_LENGTH} תווים
+                  {rawPlainText.length} / {MAX_RAW_TEXT_LENGTH} תווים
                 </Typography>
               </Stack>
               <Typography

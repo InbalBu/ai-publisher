@@ -1,0 +1,67 @@
+/* Tiptap's content is a bare contentEditable div, not an MUI component, so it
+   needs its own stylesheet instead of sx props. Logical properties (inline-start,
+   not left/right) keep it correctly mirrored under the site's dir="rtl". */
+
+.rte-wrapper {
+  border: 1px solid rgba(0, 0, 0, 0.23);
+  border-radius: 10px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.rte-wrapper:focus-within {
+  border-color: #1a56db;
+  box-shadow: 0 0 0 1px #1a56db;
+}
+
+.rte-content {
+  min-height: 220px;
+  max-height: 520px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  outline: none;
+  font-family: 'Assistant', 'Rubik', 'Segoe UI', Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+}
+
+.rte-content p {
+  margin: 0 0 0.75em;
+}
+
+.rte-content h1,
+.rte-content h2,
+.rte-content h3 {
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 0.7em 0 0.4em;
+}
+
+.rte-content h1 {
+  font-size: 1.6rem;
+}
+
+.rte-content h2 {
+  font-size: 1.35rem;
+}
+
+.rte-content h3 {
+  font-size: 1.15rem;
+}
+
+.rte-content ul,
+.rte-content ol {
+  margin: 0 0 0.75em;
+  padding-inline-start: 1.5em;
+}
+
+.rte-content a {
+  color: #1a56db;
+}
+
+.rte-content p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  color: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  height: 0;
+}

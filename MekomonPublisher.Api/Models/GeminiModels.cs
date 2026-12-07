@@ -37,15 +37,20 @@ public sealed class GeneratedArticle
 
 public sealed class ArticleBlock
 {
-    /// <summary>"heading3", "paragraph", or "list".</summary>
+    /// <summary>
+    /// "paragraph", "list", "orderedList", or "heading1".."heading6". The AI
+    /// path only ever produces "paragraph" or "heading3"; manual mode's
+    /// rich-text editor (see <see cref="Services.RichTextParser"/>) can
+    /// produce any of them.
+    /// </summary>
     [JsonPropertyName("type")]
     public string Type { get; set; } = "";
 
-    /// <summary>Inner HTML for heading3/paragraph. May contain &lt;strong&gt;, &lt;em&gt;, &lt;a&gt;.</summary>
+    /// <summary>Inner HTML for a heading/paragraph. May contain &lt;strong&gt;, &lt;em&gt;, &lt;a&gt;, &lt;br&gt;.</summary>
     [JsonPropertyName("html")]
     public string? Html { get; set; }
 
-    /// <summary>List item texts, used only when Type == "list".</summary>
+    /// <summary>List item HTML, used only when Type is "list" or "orderedList".</summary>
     [JsonPropertyName("items")]
     public List<string>? Items { get; set; }
 }

@@ -175,10 +175,28 @@ public static class GutenbergBuilder
 
     private static string RenderBlock(ArticleBlock block) => block.Type switch
     {
-        "heading3" => HeadingBlock(HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(block.Html)), 3),
-        "list" => ListBlock((block.Items ?? []).Select(item => HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(item)))),
+        "list" => ListBlock((block.Items ?? []).Select(item => HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(item))), ordered: false),
+        "orderedList" => ListBlock((block.Items ?? []).Select(item => HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(item))), ordered: true),
+        _ when TryGetHeadingLevel(block.Type, out int level) =>
+            HeadingBlock(HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(block.Html)), level),
         _ => ParagraphBlock(HtmlSafety.AutoLinkUrls(HtmlSafety.Clean(block.Html))),
     };
+
+    /// <summary>
+    /// "heading3" (the only level the AI path ever produces) through "heading6"
+    /// (reachable only from the manual-mode rich-text editor's parsed blocks).
+    /// </summary>
+    private static bool TryGetHeadingLevel(string type, out int level)
+    {
+        level = 0;
+        if (type.Length == 8 && type.StartsWith("heading", StringComparison.Ordinal) && type[7] is >= '1' and <= '6')
+        {
+            level = type[7] - '0';
+            return true;
+        }
+
+        return false;
+    }
 
     private static string ParagraphBlock(string? innerHtml) =>
         $"<!-- wp:paragraph -->\n<p class=\"wp-block-paragraph\">{innerHtml}</p>\n<!-- /wp:paragraph -->\n";
@@ -189,17 +207,20 @@ public static class GutenbergBuilder
         return $"<!-- wp:heading{attrs} -->\n<h{level} class=\"wp-block-heading\">{innerHtml}</h{level}>\n<!-- /wp:heading -->\n";
     }
 
-    private static string ListBlock(IEnumerable<string> items)
+    private static string ListBlock(IEnumerable<string> items, bool ordered)
     {
+        string tag = ordered ? "ol" : "ul";
+        string openAttrs = ordered ? " {\"ordered\":true}" : "";
+
         var sb = new StringBuilder();
-        sb.Append("<!-- wp:list -->\n<ul class=\"wp-block-list\">");
+        sb.Append("<!-- wp:list").Append(openAttrs).Append(" -->\n<").Append(tag).Append(" class=\"wp-block-list\">");
 
         foreach (string item in items)
         {
             sb.Append("<!-- wp:list-item -->\n<li>").Append(item).Append("</li>\n<!-- /wp:list-item -->");
         }
 
-        sb.Append("</ul>\n<!-- /wp:list -->\n");
+        sb.Append("</").Append(tag).Append(">\n<!-- /wp:list -->\n");
         return sb.ToString();
     }
 
