@@ -114,8 +114,13 @@ public sealed class ArticlePublisher(
             WpPostSummary? relatedPost = await relatedPostTask;
             string categoryArchiveUrl = wordPress.BuildCategoryArchiveUrl(request.CategoryId);
             GutenbergBuilder.RelatedLink relatedLink = BuildRelatedLink(relatedPost, categoryArchiveUrl, categoryName, article.FocusKeyword);
-            ArticleFormat.OutboundReference outboundLink = ArticleFormat.OutboundLinksByCategory
-                .GetValueOrDefault(request.CategoryId, ArticleFormat.DefaultOutboundLink);
+            // The default (municipality) link is only ever relevant when the article
+            // actually concerns city hall - unlike the category-specific links above,
+            // it is not implied by the category itself, so it's dropped rather than
+            // forced onto every article that has no more specific outbound link.
+            ArticleFormat.OutboundReference? outboundLink = ArticleFormat.OutboundLinksByCategory.TryGetValue(request.CategoryId, out ArticleFormat.OutboundReference? categoryLink)
+                ? categoryLink
+                : MentionsCityHall(article) ? ArticleFormat.DefaultOutboundLink : null;
             string content = GutenbergBuilder.Build(article, bodyImages, videos, relatedLink, outboundLink);
 
             IReadOnlyList<int> topicalTagIds = await wordPress.ResolveOrCreateTagIdsAsync(article.Tags, ct);
@@ -305,6 +310,15 @@ public sealed class ArticlePublisher(
 
         return new GutenbergBuilder.RelatedLink(relatedPost.Link, anchorText);
     }
+
+    /// <summary>
+    /// Whether the municipality is actually a relevant outbound link for this
+    /// article, judged by whether its own body names it - not every local-news
+    /// article is about city hall, so the link must not be forced onto ones that aren't.
+    /// </summary>
+    private static bool MentionsCityHall(GeneratedArticle article) =>
+        article.Blocks.Any(b => b.Html?.Contains(ArticleFormat.DefaultOutboundLink.Name, StringComparison.Ordinal) == true)
+        || article.Blocks.Any(b => b.Items?.Any(item => item.Contains(ArticleFormat.DefaultOutboundLink.Name, StringComparison.Ordinal)) == true);
 
     /// <summary>
     /// The no-AI equivalent of <see cref="GeminiService.GenerateAsync"/>: builds
