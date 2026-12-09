@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
@@ -29,6 +29,12 @@ interface RichTextEditorProps {
   placeholder: string
   /** Enforced by CharacterCount on the editor's own plain text, same as the server's limit on RawText's plain-text length. */
   maxLength: number
+  /**
+   * Content the editor is created with (e.g. a restored draft). Only read once,
+   * at creation - the caller must remount (change key) to load different content
+   * later, rather than relying on this prop updating reactively.
+   */
+  initialContent?: string
 }
 
 /**
@@ -39,7 +45,7 @@ interface RichTextEditorProps {
  * server actually validates against).
  */
 const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
-  ({ onChange, placeholder, maxLength }, ref) => {
+  ({ onChange, placeholder, maxLength, initialContent }, ref) => {
     const [linkAnchor, setLinkAnchor] = useState<HTMLElement | null>(null)
     const [linkUrl, setLinkUrl] = useState('')
 
@@ -62,7 +68,7 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
           Placeholder.configure({ placeholder }),
           CharacterCount.configure({ limit: maxLength }),
         ],
-        content: '',
+        content: initialContent ?? '',
         editorProps: {
           attributes: { dir: 'rtl', class: 'rte-content' },
         },
@@ -74,6 +80,18 @@ const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
       },
       [],
     )
+
+    useEffect(() => {
+      // Editor creation (immediatelyRender: false) happens in its own effect,
+      // one render after this component mounts - onUpdate never fires for the
+      // initial content, so the caller's html/plainText state (counters,
+      // submit gating) would otherwise stay stale at '' even when restored
+      // draft content is actually on screen.
+      if (editor) {
+        onChange(editor.getHTML(), editor.getText())
+      }
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editor])
 
     useImperativeHandle(
       ref,

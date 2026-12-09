@@ -84,6 +84,8 @@ function App() {
   const [rawText, setRawText] = useState('')
   /** Plain-text projection of rawText (markup stripped), used only for the live word/character counts - must mirror what the server actually validates against. */
   const [rawPlainText, setRawPlainText] = useState('')
+  /** Content the editor is (re)created with - only consumed once per mount, see the `key` below. */
+  const [initialRawText, setInitialRawText] = useState('')
   const rteRef = useRef<RichTextEditorHandle>(null)
   const [useAi, setUseAi] = useState(true)
   const [title, setTitle] = useState('')
@@ -113,9 +115,12 @@ function App() {
   useEffect(() => {
     loadDraft().then((draft) => {
       if (draft) {
-        // Goes through the editor itself (onChange then fills in rawText/rawPlainText),
-        // not setRawText directly, so the editor's own content always matches what's submitted.
-        rteRef.current?.setContent(draft.rawText)
+        // Fed into the editor's `key`-triggered remount below, rather than poked in via
+        // the ref: the ref's setContent isn't guaranteed to be wired up yet this early
+        // (TipTap creates the real editor instance in its own effect, one render after
+        // mount), so a draft restore could silently lose the body while title/subtitle
+        // (plain state) still came back fine.
+        setInitialRawText(draft.rawText)
         setUseAi(draft.useAi)
         setTitle(draft.title)
         setSubtitle(draft.subtitle)
@@ -354,7 +359,11 @@ function App() {
             <Box>
               <SectionLabel>טקסט הכתבה</SectionLabel>
               <RichTextEditor
+                // Remounts once the draft (if any) has loaded, so the editor is created
+                // with the restored content directly instead of racing a ref call.
+                key={draftLoaded ? 'loaded' : 'loading'}
                 ref={rteRef}
+                initialContent={initialRawText}
                 placeholder="הדביקו כאן את הטקסט הגולמי של הכתבה..."
                 maxLength={MAX_RAW_TEXT_LENGTH}
                 onChange={(html, plainText) => {

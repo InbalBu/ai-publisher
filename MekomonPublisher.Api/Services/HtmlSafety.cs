@@ -46,6 +46,14 @@ public static partial class HtmlSafety
             return html;
         }
 
+        // An anchor whose own visible text is the URL itself reads just as badly as a bare
+        // URL, and happens the same way a bare one used to: the rich-text editor auto-links
+        // a pasted URL using the URL itself as the link text. Normalized before the
+        // tag/bare-URL split below, so that split's "already inside an anchor, leave it"
+        // rule then leaves this corrected anchor alone instead of the original one.
+        html = AnchorWithUrlText().Replace(html, match =>
+            $"<a href=\"{match.Groups["href"].Value}\" target=\"_blank\" rel=\"noopener noreferrer\">לחצו כאן</a>");
+
         string[] parts = TagPattern().Split(html);
         var sb = new StringBuilder(html.Length + 32);
         var insideAnchor = false;
@@ -88,6 +96,9 @@ public static partial class HtmlSafety
 
     [GeneratedRegex(@"https?://[^\s<>""']+")]
     private static partial Regex BareUrlPattern();
+
+    [GeneratedRegex(@"<a\b[^>]*href\s*=\s*""(?<href>[^""]*)""[^>]*>\s*https?://[^\s<]+\s*</a>", RegexOptions.IgnoreCase)]
+    private static partial Regex AnchorWithUrlText();
 
     [GeneratedRegex(@"(<[^>]+>)")]
     private static partial Regex TagPattern();

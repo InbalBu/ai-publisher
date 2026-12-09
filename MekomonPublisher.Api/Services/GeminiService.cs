@@ -14,7 +14,7 @@ namespace MekomonPublisher.Api.Services;
 /// structured output mode. Returns typed blocks, never HTML: see the
 /// remarks on <see cref="GutenbergBuilder"/> for why.
 /// </summary>
-public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> options, WordPressClient wordPress)
+public sealed partial class GeminiService(HttpClient http, IOptions<GeminiOptions> options, WordPressClient wordPress)
 {
     private readonly GeminiOptions _options = options.Value;
 
@@ -62,6 +62,14 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                     continue;
                 }
 
+                // Checked before Clean() strips it, so the repair note below can quote
+                // Gemini's own corrupted word back at it instead of a mutilated fragment.
+                string? mixedScriptWord = TextSanitizer.FindMixedScriptWord(
+                    [article.Title, article.Subtitle, article.FocusKeyword, article.SeoTitle, article.MetaDescription,
+                     .. article.Blocks.Select(b => b.Html),
+                     .. article.Blocks.SelectMany(b => b.Items ?? []),
+                     .. article.Tags]);
+
                 TextSanitizer.Clean(article);
                 lastArticle = article;
 
@@ -69,7 +77,9 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 // would show red is retried first, to try for a better result.
                 string firstSentenceSource = article.Blocks.Count > 0 ? (article.Blocks[0].Html ?? "") : rawText;
                 string? seoProblem = SeoProblem(article.FocusKeyword, article.SeoTitle, article.MetaDescription, firstSentenceSource)
-                    ?? ReadabilityProblem(article);
+                    ?? ReadabilityProblem(article)
+                    ?? MixedScriptProblem(mixedScriptWord)
+                    ?? DuplicateSubtitleProblem(article.Subtitle, article.MetaDescription);
 
                 if (seoProblem is null && await wordPress.FocusKeywordExistsAsync(article.FocusKeyword, ct))
                 {
@@ -146,6 +156,10 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
                 continue;
             }
 
+            // Checked before Clean() strips it, so the repair note below can quote
+            // Gemini's own corrupted word back at it instead of a mutilated fragment.
+            string? mixedScriptWord = TextSanitizer.FindMixedScriptWord([seo.MetaDescription, .. seo.ImageAltTexts]);
+
             seo.FocusKeyword = (TextSanitizer.Clean(seo.FocusKeyword) ?? "").Trim();
             seo.MetaDescription = (TextSanitizer.Clean(seo.MetaDescription) ?? "").Trim();
             seo.ImageAltTexts = seo.ImageAltTexts
@@ -158,7 +172,11 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
             // against anything Gemini wrote, and only required to contain the keyword
             // somewhere, not to start with it, since the title can't be adjusted to fit.
             lastError = SeoProblem(seo.FocusKeyword, title, seo.MetaDescription, rawText, titleIsEditable: false)
-                ?? AltTextProblem(seo.ImageAltTexts, images.Count);
+                ?? AltTextProblem(seo.ImageAltTexts, images.Count)
+                ?? MixedScriptProblem(mixedScriptWord)
+                // The operator's own subtitle is never touched here (see BuildManualArticle),
+                // but metaDescription still must be its own sentence, not a near-copy of it.
+                ?? DuplicateSubtitleProblem(subtitle, seo.MetaDescription);
 
             if (lastError is null && await wordPress.FocusKeywordExistsAsync(seo.FocusKeyword, ct))
             {
@@ -238,6 +256,40 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         return null;
     }
 
+    private static string? MixedScriptProblem(string? mixedScriptWord) =>
+        mixedScriptWord is null
+            ? null
+            : $"The text contains '{mixedScriptWord}', a word mixing Hebrew and Latin letters together - this never happens in genuine writing. Rewrite the sentence it's in cleanly, in Hebrew only (a standalone English brand name or term is fine as its own separate word).";
+
+    /// <summary>
+    /// subtitle (the on-page deck) and metaDescription (Google's search snippet)
+    /// serve different purposes and must be written independently - Gemini has
+    /// been observed writing the same sentence into both instead. Treated as a
+    /// duplicate only when one fully contains the other after whitespace
+    /// normalization, since the two are allowed, and expected, to cover the
+    /// same basic facts in different words.
+    /// </summary>
+    private static string? DuplicateSubtitleProblem(string subtitle, string metaDescription)
+    {
+        string a = NormalizeForDuplicateCheck(subtitle);
+        string b = NormalizeForDuplicateCheck(metaDescription);
+
+        if (a.Length == 0 || b.Length == 0)
+        {
+            return null;
+        }
+
+        bool duplicated = a.Contains(b, StringComparison.OrdinalIgnoreCase) || b.Contains(a, StringComparison.OrdinalIgnoreCase);
+        return duplicated
+            ? "subtitle and metaDescription are near-duplicates of each other. They must be two independently-written sentences, not the same text reused: subtitle is the on-page deck shown under the headline, metaDescription is Google's search-result snippet."
+            : null;
+    }
+
+    private static string NormalizeForDuplicateCheck(string text) => WhitespaceRun().Replace(text, " ").Trim();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRun();
+
     /// <summary>Plain text (HTML stripped) up to and including the first sentence-ending punctuation, or the whole text if there is none.</summary>
     private static string GetFirstSentence(string text)
     {
@@ -292,6 +344,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         sb.AppendLine($"- metaDescription: a genuine summary of {MetaDescriptionMinLength} to {MetaDescriptionMaxLength} characters, not the title repeated. It MUST contain focusKeyword.");
         sb.AppendLine($"- imageAltTexts: exactly {imageCount} entries, one per attached photo, in the order the photos are attached. Each is a short Hebrew description of what that photo actually shows, at most {AltTextMaxLength} characters. It is a neutral description, not a caption or a photo credit, and it never invents people or places that are not visible.");
         sb.AppendLine("- Hebrew, right-to-left. Use the Hebrew gershayim ״ and geresh ׳ characters, never straight ASCII quotes or apostrophes.");
+        sb.AppendLine("- Never mix Hebrew and Latin letters within the same word (e.g. a Hebrew word with stray English letters glued into the middle of it) - that never happens in genuine writing. An English brand name, term, or number stands alone as its own separate word, surrounded by spaces, never fused onto a Hebrew word.");
+        sb.AppendLine("- metaDescription must be written independently of the Subtitle given below, not the same sentence or a trivial rephrase of it: Subtitle is the on-page deck shown under the headline, metaDescription is Google's search-result snippet.");
         sb.AppendLine();
         sb.AppendLine($"Category: {categoryName}");
         sb.AppendLine($"Title: {title}");
@@ -548,6 +602,8 @@ public sealed class GeminiService(HttpClient http, IOptions<GeminiOptions> optio
         sb.AppendLine();
         sb.AppendLine("House style rules, derived from the site's own published articles:");
         sb.AppendLine("- Hebrew, right-to-left. Keep any proper nouns (brand names, English phrases) as given.");
+        sb.AppendLine("- Never mix Hebrew and Latin letters within the same word (e.g. a Hebrew word with stray English letters glued into the middle of it) - that never happens in genuine writing. An English brand name, term, or number stands alone as its own separate word, surrounded by spaces, never fused onto a Hebrew word.");
+        sb.AppendLine("- 'subtitle' and 'metaDescription' serve different purposes and must be written as two independent sentences, never the same sentence or a trivial rephrase of it: 'subtitle' is the on-page deck shown under the headline, 'metaDescription' is Google's search-result snippet.");
         sb.AppendLine("- Hebrew abbreviations that take a quotation mark (מנכ\"ל, בע\"מ, ח\"כ, and the like) MUST use the Hebrew gershayim character ״ (״), never a straight ASCII double quote (\"). Write מנכ״ל, not מנכ\"ל. This is also standard Hebrew typography, not just a formatting nicety.");
         sb.AppendLine("- Similarly, transliterated foreign sounds written with an apostrophe (ג׳, צ׳, ז׳, as in לנצ׳נר or ג׳ורג׳) MUST use the Hebrew geresh character ׳, never a straight ASCII apostrophe ('). Same reasoning as the gershayim rule above.");
         sb.AppendLine("- 'title' is a clickbait headline, at most 70 characters. It must create curiosity and make the reader want to click to find out more, mysterious in tone rather than a plain news headline.");
